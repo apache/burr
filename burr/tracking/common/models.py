@@ -142,12 +142,12 @@ class ApplicationModel(IdentifyingModel):
 
 
 class ApplicationMetadataModel(IdentifyingModel):
-    """Pydantic model that represents metadata for an application.
-    We will want to add tags here when we have them."""
+    """Pydantic model that represents metadata for an application."""
 
     partition_key: Optional[str] = None
     parent_pointer: Optional[PointerModel] = None  # pointer to parent data
     spawning_parent_pointer: Optional[PointerModel] = None  # pointer to spawning parent data
+    tags: Dict[str, str] = pydantic.Field(default_factory=dict)
     type: str = "application_metadata"
 
 

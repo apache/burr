@@ -22,7 +22,7 @@ import json
 import os.path
 import sys
 from datetime import datetime
-from typing import Any, Optional, Sequence, Tuple, Type, TypeVar
+from typing import Any, Dict, Optional, Sequence, Tuple, Type, TypeVar
 
 import aiofiles
 import aiofiles.os as aiofilesos
@@ -187,6 +187,28 @@ class EventDrivenBackendMixin(abc.ABC):
         pass
 
 
+class TagsBackendMixin(abc.ABC):
+    """Mixin for a backend that stores application tags and can filter applications by them."""
+
+    @abc.abstractmethod
+    async def list_apps_by_tags(
+        self,
+        request: fastapi.Request,
+        project_id: str,
+        partition_key: Optional[str],
+        tags: Dict[str, str],
+        limit: int,
+        offset: int,
+    ) -> Tuple[Sequence[schema.ApplicationSummary], int]:
+        """Like ``list_apps``, but lists only the apps that have all of ``tags``. The filter
+        applies before paging, so the total counts only the matching apps.
+
+        :param tags: tag name -> value; an app matches when it has every one of them
+        :return: A list of apps and the total number of matching apps
+        """
+        pass
+
+
 class BackendBase(abc.ABC):
     async def lifespan(self, app: FastAPI):
         """Quick tool to allow plugin to the app's lifecycle.
@@ -293,7 +315,7 @@ def get_uri(project_id: str) -> str:
 DEFAULT_PATH = os.path.expanduser("~/.burr")
 
 
-class LocalBackend(BackendBase, AnnotationsBackendMixin):
+class LocalBackend(BackendBase, AnnotationsBackendMixin, TagsBackendMixin):
     """Quick implementation of a local backend for testing purposes. This is not a production backend.
 
     To override the path, set a `burr_path` environment variable to the path you want to use.
@@ -464,6 +486,27 @@ class LocalBackend(BackendBase, AnnotationsBackendMixin):
         limit: int = 100,
         offset: int = 0,
     ) -> Tuple[Sequence[ApplicationSummary], int]:
+        return await self._list_apps(project_id, partition_key, {}, limit, offset)
+
+    async def list_apps_by_tags(
+        self,
+        request: fastapi.Request,
+        project_id: str,
+        partition_key: Optional[str],
+        tags: Dict[str, str],
+        limit: int = 100,
+        offset: int = 0,
+    ) -> Tuple[Sequence[ApplicationSummary], int]:
+        return await self._list_apps(project_id, partition_key, tags, limit, offset)
+
+    async def _list_apps(
+        self,
+        project_id: str,
+        partition_key: Optional[str],
+        tags: Dict[str, str],
+        limit: int,
+        offset: int,
+    ) -> Tuple[Sequence[ApplicationSummary], int]:
         project_filepath = os.path.join(self.path, project_id)
         if not os.path.exists(project_filepath):
             return [], 0
@@ -485,6 +528,8 @@ class LocalBackend(BackendBase, AnnotationsBackendMixin):
                 # Which has an actual index
                 if partition_key is not None and partition_key != app_partition_key:
                     continue
+                if any(metadata.tags.get(name) != value for name, value in tags.items()):
+                    continue
                 out.append(
                     schema.ApplicationSummary(
                         app_id=entry,
@@ -492,7 +537,7 @@ class LocalBackend(BackendBase, AnnotationsBackendMixin):
                         first_written=await aiofilesos.path.getctime(full_path),
                         last_written=await aiofilesos.path.getmtime(full_path),
                         num_steps=await self.get_number_of_steps(log_path),
-                        tags={},
+                        tags=metadata.tags,
                         parent_pointer=metadata.parent_pointer,
                         spawning_parent_pointer=metadata.spawning_parent_pointer,
                     )
