@@ -22,7 +22,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from importlib.resources import files
-from typing import Optional, Sequence
+from typing import Dict, List, Optional, Sequence
 
 from starlette import status
 
@@ -34,6 +34,7 @@ from burr.tracking.server.backend import (
     EventDrivenBackendMixin,
     IndexingBackendMixin,
     SnapshottingBackendMixin,
+    TagsBackendMixin,
 )
 
 setup_logging(logging.INFO)
@@ -42,7 +43,7 @@ logger = logging.getLogger(__name__)
 
 try:
     import uvicorn
-    from fastapi import FastAPI, HTTPException, Request
+    from fastapi import FastAPI, HTTPException, Query, Request
     from fastapi.staticfiles import StaticFiles
     from fastapi_utils.tasks import repeat_every
 
@@ -152,6 +153,31 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
     await backend.lifespan(app).__anext__()
+
+
+def _parse_tag_filter(tags: Sequence[str]) -> Dict[str, str]:
+    """Parses ``?tag=name:value`` filters. Tag names have no ``:``, so the value is everything
+    after the first one."""
+    if not isinstance(backend, TagsBackendMixin):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This backend does not support filtering apps by tags.",
+        )
+    out = {}
+    for tag in tags:
+        name, separator, value = tag.partition(":")
+        if not separator or not name:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"A tag filter is written as name:value, got {tag!r}.",
+            )
+        if name in out:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Tag {name!r} is filtered on more than once.",
+            )
+        out[name] = value
+    return out
 
 
 def _get_app_spec() -> BackendSpec:
@@ -272,18 +298,31 @@ def create_burr_ui_app(serve_static: bool = SERVE_STATIC) -> FastAPI:
         partition_key: str,
         limit: int = 100,
         offset: int = 0,
+        tag: List[str] = Query(default=[]),
     ) -> ApplicationPage:
         """Gets all apps visible by the user
 
         :param request: FastAPI request
         :param project_id: project name
+        :param tag: tag filters, each written as ``name:value``. An app is listed if it has all of them.
         :return: a list of projects visible by the user
         """
         if partition_key == SENTINEL_PARTITION_KEY:
             partition_key = None
-        applications, total_count = await backend.list_apps(
-            request, project_id, partition_key=partition_key, limit=limit, offset=offset
-        )
+        if tag:
+            tags = _parse_tag_filter(tag)
+            applications, total_count = await backend.list_apps_by_tags(
+                request,
+                project_id,
+                partition_key=partition_key,
+                tags=tags,
+                limit=limit,
+                offset=offset,
+            )
+        else:
+            applications, total_count = await backend.list_apps(
+                request, project_id, partition_key=partition_key, limit=limit, offset=offset
+            )
         return ApplicationPage(
             applications=list(applications),
             total=total_count,

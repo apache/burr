@@ -225,6 +225,20 @@ def _tracker_with_local_provider():
     return tracer, burr_tracker, otel_tracker, action
 
 
+def test_opentelemetry_tracker_passes_tags_to_burr_tracker():
+    _, burr_tracker, otel_tracker, _ = _tracker_with_local_provider()
+    otel_tracker.post_application_create(
+        app_id="test_app",
+        partition_key=None,
+        state=State({}),
+        application_graph=Mock(),
+        parent_pointer=None,
+        spawning_parent_pointer=None,
+        tags={"env": "prod"},
+    )
+    assert burr_tracker.post_application_create.call_args.kwargs["tags"] == {"env": "prod"}
+
+
 def _pre_run_step(otel_tracker, action):
     otel_tracker.pre_run_step(
         app_id="test_app",

@@ -360,6 +360,7 @@ class OpenTelemetryTracker(
             application_graph=application_graph,
             parent_pointer=parent_pointer,
             spawning_parent_pointer=spawning_parent_pointer,
+            **future_kwargs,
         )
 
     def do_log_attributes(

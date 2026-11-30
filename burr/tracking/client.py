@@ -48,6 +48,7 @@ import logging
 import os
 import re
 import traceback
+import uuid
 from abc import ABC
 from typing import Any, Dict, Optional, Tuple
 
@@ -400,6 +401,7 @@ class LocalTrackingClient(
         application_graph: "ApplicationGraph",
         parent_pointer: Optional[burr_types.ParentPointer],
         spawning_parent_pointer: Optional[burr_types.ParentPointer],
+        tags: Optional[Dict[str, str]] = None,
         **future_kwargs: Any,
     ):
         self._ensure_dir_structure(app_id)
@@ -411,8 +413,10 @@ class LocalTrackingClient(
         )
 
         graph_path = os.path.join(self.storage_dir, app_id, self.GRAPH_FILENAME)
+        metadata_path = os.path.join(self.storage_dir, app_id, self.METADATA_FILENAME)
         if os.path.exists(graph_path):
             logger.info(f"Graph already exists at {graph_path}. Not overwriting.")
+            self._add_tags_to_metadata(metadata_path, tags)
             return
         graph = ApplicationModel.from_application_graph(
             application_graph,
@@ -420,14 +424,15 @@ class LocalTrackingClient(
         with open(graph_path, "w", encoding="utf-8", errors="replace") as f:
             json.dump(graph, f)
 
-        metadata_path = os.path.join(self.storage_dir, app_id, self.METADATA_FILENAME)
         if os.path.exists(metadata_path):
             logger.info(f"Metadata already exists at {metadata_path}. Not overwriting.")
+            self._add_tags_to_metadata(metadata_path, tags)
             return
         metadata = ApplicationMetadataModel(
             partition_key=partition_key,
             parent_pointer=PointerModel.from_pointer(parent_pointer),
             spawning_parent_pointer=PointerModel.from_pointer(spawning_parent_pointer),
+            tags=tags or {},
         ).model_dump()
         with open(metadata_path, "w", errors="replace", encoding="utf-8") as f:
             json.dump(metadata, f)
@@ -439,6 +444,24 @@ class LocalTrackingClient(
             app_id,
             partition_key=partition_key,
         )
+
+    @staticmethod
+    def _add_tags_to_metadata(metadata_path: str, tags: Optional[Dict[str, str]]):
+        """Adds the tags of an application that is built again (for example, resumed) to its
+        stored metadata. A new value for a tag that is already stored replaces it."""
+        if not tags or not os.path.exists(metadata_path):
+            return
+        with open(metadata_path, encoding="utf-8", errors="replace") as f:
+            metadata = ApplicationMetadataModel.model_validate(json.load(f))
+        merged = {**metadata.tags, **tags}
+        if merged == metadata.tags:
+            return
+        metadata.tags = merged
+        # write a new file and swap it in, so a reader never sees a partly written one
+        temp_path = f"{metadata_path}.{uuid.uuid4().hex}.tmp"
+        with open(temp_path, "w", errors="replace", encoding="utf-8") as f:
+            json.dump(metadata.model_dump(), f)
+        os.replace(temp_path, metadata_path)
 
     def _append_write_line(self, model: pydantic.BaseModel):
         self.f.write(model.model_dump_json() + "\n")
