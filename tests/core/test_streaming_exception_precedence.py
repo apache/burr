@@ -43,9 +43,13 @@ from burr.core import ApplicationBuilder, State, action
 from burr.core.action import streaming_action
 from burr.core.persistence import InMemoryPersister, SQLitePersister
 from burr.lifecycle.base import (
+    PostApplicationExecuteCallHook,
+    PostApplicationExecuteCallHookAsync,
     PostEndStreamHook,
     PostRunStepHook,
     PostRunStepHookAsync,
+    PreApplicationExecuteCallHook,
+    PreApplicationExecuteCallHookAsync,
     PreStartStreamHook,
 )
 
@@ -84,8 +88,10 @@ class RecordingPersister(InMemoryPersister):
 class Spy(PostRunStepHook, PostEndStreamHook, PreStartStreamHook):
     """Records lifecycle events; optionally raises from post_run_step."""
 
-    def __init__(self, raises: Optional[BaseException] = None) -> None:
+    def __init__(self, raises: Optional[BaseException] = None, once: bool = False) -> None:
         self.raises = raises
+        self.once = once
+        self.fired = False
         self.events: List[str] = []
         self.exceptions: List[Optional[str]] = []
 
@@ -95,7 +101,8 @@ class Spy(PostRunStepHook, PostEndStreamHook, PreStartStreamHook):
     def post_run_step(self, *, exception=None, **kwargs):
         self.events.append("post_run_step")
         self.exceptions.append(type(exception).__name__ if exception is not None else None)
-        if self.raises is not None:
+        if self.raises is not None and not (self.once and self.fired):
+            self.fired = True
             raise self.raises
 
     def post_end_stream(self, **kwargs):
@@ -103,15 +110,18 @@ class Spy(PostRunStepHook, PostEndStreamHook, PreStartStreamHook):
 
 
 class SpyAsync(PostRunStepHookAsync):
-    def __init__(self, raises: Optional[BaseException] = None) -> None:
+    def __init__(self, raises: Optional[BaseException] = None, once: bool = False) -> None:
         self.raises = raises
+        self.once = once
+        self.fired = False
         self.events: List[str] = []
         self.exceptions: List[Optional[str]] = []
 
     async def post_run_step(self, *, exception=None, **kwargs):
         self.events.append("post_run_step")
         self.exceptions.append(type(exception).__name__ if exception is not None else None)
-        if self.raises is not None:
+        if self.raises is not None and not (self.once and self.fired):
+            self.fired = True
             raise self.raises
 
 
@@ -348,62 +358,96 @@ def test_hook_base_exception_still_propagates(is_async):
             container.get()
 
 
-@pytest.mark.parametrize("is_async", [False, True])
-def test_hook_error_on_a_successful_step_still_propagates(is_async):
-    spy = SpyAsync(raises=HookError("hook exploded")) if is_async else Spy(raises=HookError())
-    app = build(async_stream() if is_async else sync_stream(), hooks=[spy])
+class _ExecuteScopeSpy(
+    PreApplicationExecuteCallHook,
+    PostApplicationExecuteCallHook,
+    PreStartStreamHook,
+    PostEndStreamHook,
+):
+    def __init__(self) -> None:
+        self.events: List[str] = []
 
-    async def consume_async():
+    def pre_run_execute_call(self, **kwargs):
+        self.events.append("pre_run_execute_call")
+
+    def post_run_execute_call(self, **kwargs):
+        self.events.append("post_run_execute_call")
+
+    def pre_start_stream(self, **kwargs):
+        self.events.append("pre_start_stream")
+
+    def post_end_stream(self, **kwargs):
+        self.events.append("post_end_stream")
+
+
+class _ExecuteScopeSpyAsync(
+    PreApplicationExecuteCallHookAsync, PostApplicationExecuteCallHookAsync, PostEndStreamHook
+):
+    def __init__(self) -> None:
+        self.events: List[str] = []
+
+    async def pre_run_execute_call(self, **kwargs):
+        self.events.append("pre_run_execute_call")
+
+    async def post_run_execute_call(self, **kwargs):
+        self.events.append("post_run_execute_call")
+
+    def post_end_stream(self, **kwargs):
+        self.events.append("post_end_stream")
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_failing_hook_on_successful_step_preserves_lifecycle_and_scope(is_async):
+    """One failing ``post_run_step`` hook must not break state, stream-end pairing or the
+    execute-call scope: the caller sees the HookError, the step's state is committed, and a
+    second execution on the same Application runs its full pre/post execute lifecycle again."""
+    hook = (
+        SpyAsync(raises=HookError("hook exploded"), once=True)
+        if is_async
+        else Spy(raises=HookError(), once=True)
+    )
+    scope = _ExecuteScopeSpyAsync() if is_async else _ExecuteScopeSpy()
+    act = async_stream() if is_async else sync_stream()
+    app = (
+        ApplicationBuilder()
+        .with_actions(a=act)
+        .with_transitions(("a", "a"))
+        .with_entrypoint("a")
+        .with_hooks(hook, scope)
+        .build()
+    )
+
+    errors: List[str] = []
+
+    async def consume():
         _, container = await app.astream_result(halt_after=["a"])
         await container.get()
 
-    if is_async:
-        with pytest.raises(HookError):
-            asyncio.run(consume_async())
-    else:
-        _, container = app.stream_result(halt_after=["a"])
-        with pytest.raises(HookError):
-            container.get()
-    assert app.state["x"] == 1
+    for _ in range(2):
+        try:
+            if is_async:
+                asyncio.run(consume())
+            else:
+                _, container = app.stream_result(halt_after=["a"])
+                container.get()
+        except HookError as exc:
+            errors.append(str(exc))
 
-
-def test_post_end_stream_runs_when_post_run_step_fails():
-    spy = Spy(raises=HookError("hook exploded"))
-    app = build(sync_stream(), hooks=[spy])
-    _, container = app.stream_result(halt_after=["a"])
-    with pytest.raises(HookError):
-        container.get()
-    assert spy.events == ["pre_start_stream", "post_run_step", "post_end_stream"]
+    assert len(errors) == 1, f"the second execution was blocked: {errors}"
+    assert app.state["x"] == 1, "a successful step must not be rolled back by a hook failure"
+    assert scope.events.count("post_end_stream") == 2, "post_end_stream was skipped"
+    assert (
+        scope.events.count("pre_run_execute_call") == 2
+    ), "execute pre hook leaked on the first call"
+    assert scope.events.count("post_run_execute_call") == 2, "execute post hook was skipped"
+    assert len(hook.exceptions) == 2, "the post_run_step hook was not called for both executions"
 
 
 # ------------------------------------------------------------------ 3. #1027 contract preserved
-def test_break_reports_generator_exit_and_failed_status():
-    spy = Spy()
-    persister = RecordingPersister()
-    app = build(sync_stream(), hooks=[spy], persister=persister)
-    _, container = app.stream_result(halt_after=["a"])
-    for _ in container:
-        break
-    assert spy.exceptions == ["GeneratorExit"]
-    assert persister.statuses == ["failed"]
-    assert app.state.get("x") is None
-
-
-def test_close_reports_cleanup_error_and_repeats_it():
-    cleanup = []
-    spy = Spy()
-    app = build(sync_stream("cleanup_fail", cleanup), hooks=[spy])
-    _, container = app.stream_result(halt_after=["a"])
-    for _ in container:
-        break
-    errors = []
-    for _ in range(2):
-        with pytest.raises(CleanupError):
-            container.close()
-        errors.append("CleanupError")
-    assert errors == ["CleanupError", "CleanupError"]
-    assert spy.exceptions == ["CleanupError"], "cleanup error must win over the step report"
-    assert cleanup == ["sync"], "cleanup must run exactly once"
+# The following #1027 contracts are already covered in tests/core/test_application.py:
+# break -> GeneratorExit/failed, cleanup-error precedence and repeated-close idempotence.
+# Only the interaction between cleanup failure and a failing hook is kept here as unique
+# regression protection for this PR's exception-ownership rule.
 
 
 def test_cleanup_error_wins_over_a_failing_hook_on_close():
@@ -418,17 +462,6 @@ def test_cleanup_error_wins_over_a_failing_hook_on_close():
     for _ in range(2):
         with pytest.raises(CleanupError):
             container.close()
-    assert cleanup == ["sync"]
-
-
-def test_close_without_cleanup_error_is_idempotent():
-    cleanup = []
-    app = build(sync_stream("ok", cleanup))
-    _, container = app.stream_result(halt_after=["a"])
-    for _ in container:
-        break
-    container.close()
-    container.close()
     assert cleanup == ["sync"]
 
 
@@ -539,21 +572,14 @@ def test_callback_runs_once_when_get_is_called_twice():
         _, container = app.stream_result(halt_after=["a"])
         container.get()
         container.get()
-    assert spy.exceptions == [None], "the post-step callback ran more than once"
+    assert len(spy.exceptions) == 1, "the post-step callback ran more than once"
+    assert (
+        spy.exceptions[0] is None
+    ), f"the successful step was reported with the caller's exception {spy.exceptions[0]!r}"
     assert persister.statuses == ["completed"]
 
 
 # ------------------------------------------------------------------ 5. async close/cancel races
-class EndStreamSpy(PostEndStreamHook):
-    """Sync-only ``post_end_stream`` observer, used to see whether the stream was closed."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def post_end_stream(self, **kwargs):
-        self.calls += 1
-
-
 class StreamGate:
     """Event-based handshake points for the race tests. No ``sleep`` is used to synchronise."""
 
@@ -649,44 +675,6 @@ def test_cancellation_during_anext_marks_the_step_failed():
     assert spy.exceptions == ["CancelledError"]
     assert persister.statuses == ["failed"], "a cancelled step must not be recorded as completed"
     assert gate.cleanup_count == 1
-
-
-def test_post_end_stream_runs_when_post_run_step_fails_async():
-    spy = SpyAsync(raises=HookError("hook exploded"))
-    end = EndStreamSpy()
-    app = build(async_stream(), hooks=[spy, end])
-
-    async def consume():
-        _, container = await app.astream_result(halt_after=["a"])
-        await container.get()
-
-    with pytest.raises(HookError):
-        asyncio.run(consume())
-    assert end.calls == 1, "post_end_stream did not run after post_run_step failed"
-
-
-@pytest.mark.parametrize("is_async", [False, True])
-def test_post_end_stream_runs_when_a_hook_fails_on_a_successful_step(is_async):
-    """``pre_start_stream`` ran, so ``post_end_stream`` owes a matching call even when a hook
-    fails: hooks that keep per-stream state release it there (see the tracker test below)."""
-    spy = SpyAsync(raises=HookError("hook exploded")) if is_async else Spy(raises=HookError())
-    end = EndStreamSpy()
-    app = build(async_stream() if is_async else sync_stream(), hooks=[spy, end])
-
-    if is_async:
-
-        async def consume():
-            _, container = await app.astream_result(halt_after=["a"])
-            await container.get()
-
-        with pytest.raises(HookError):
-            asyncio.run(consume())
-    else:
-        _, container = app.stream_result(halt_after=["a"])
-        with pytest.raises(HookError):
-            container.get()
-    assert end.calls == 1
-    assert app.state["x"] == 1, "the step itself succeeded and must not be rolled back"
 
 
 def test_a_failing_hook_does_not_leak_the_tracker_stream_state(tmp_path):
