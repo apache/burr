@@ -83,13 +83,12 @@ from burr.tracking.common.models import (
     PointerModel,
 )
 from burr.tracking.common.partition_paths import (
+    ResolutionStatus,
     application_directory,
     join_path,
-    log_has_end_entry,
-    metadata_partition_key,
-    partition_directories,
     partition_matches,
     read_metadata,
+    resolve_app_directory,
 )
 from burr.visibility import ActionSpan
 
@@ -130,54 +129,20 @@ def _resolve_existing_app_dir(
     Legacy data at ``app_root`` is only accepted when its metadata confirms the requested
     partition. Missing or mismatched metadata is an explicit error rather than a guess.
     """
-    legacy_log = join_path(app_root, log_filename)
-    if partition_key is not None:
-        nested_dir = application_directory(app_root, partition_key)
-        nested_log = join_path(nested_dir, log_filename)
-        if log_has_end_entry(nested_log):
-            metadata = read_metadata(join_path(nested_dir, metadata_filename))
-            if not partition_matches(metadata, partition_key):
-                raise ValueError(
-                    f"Local tracking data for {context} is corrupt: partition directory metadata "
-                    f"does not confirm partition {partition_key!r}."
-                )
-            return nested_dir
-        if os.path.exists(legacy_log):
-            metadata = read_metadata(join_path(app_root, metadata_filename))
-            if partition_matches(metadata, partition_key):
-                return app_root
-            raise ValueError(
-                f"Local tracking data for {context} exists at the legacy path but belongs to "
-                f"partition {metadata_partition_key(metadata)!r} (or has no partition metadata). "
-                f"Refusing to load it as partition {partition_key!r}. Move/archive the legacy "
-                "directory explicitly if this is intended."
-            )
-        if os.path.exists(nested_log):
-            metadata = read_metadata(join_path(nested_dir, metadata_filename))
-            if not partition_matches(metadata, partition_key):
-                raise ValueError(
-                    f"Local tracking data for {context} is corrupt: partition directory metadata "
-                    f"does not confirm partition {partition_key!r}."
-                )
-            return nested_dir
+    resolution = resolve_app_directory(
+        app_root, partition_key, log_filename=log_filename, metadata_filename=metadata_filename
+    )
+    if resolution.status is ResolutionStatus.FOUND:
+        return resolution.directory
+    if resolution.status is ResolutionStatus.NOT_FOUND:
         return None
-
-    if os.path.exists(legacy_log):
-        metadata = read_metadata(join_path(app_root, metadata_filename))
-        if partition_matches(metadata, None):
-            return app_root
-        raise ValueError(
-            f"Local tracking data for {context} belongs to partition "
-            f"{metadata_partition_key(metadata)!r}. Refusing to load it without a partition_key."
-        )
-    if any(
-        log_has_end_entry(join_path(directory, log_filename))
-        for directory in partition_directories(app_root)
-    ):
-        raise ValueError(
-            f"Partition tracking data exists for {context}; supply partition_key to select one."
-        )
-    return None
+    # All non-OK statuses mean data exists but cannot be safely attributed to the
+    # requested identity. Map them to the client's existing ValueError contract.
+    raise ValueError(
+        f"Cannot resolve local tracking data for {context}: {resolution.detail}. "
+        "Refusing to load it without a partition_key that confirms ownership; "
+        "data with ambiguous or conflicting partition ownership is never guessed."
+    )
 
 
 def _allowed_project_name(project_name: str, on_windows: bool) -> bool:
@@ -330,7 +295,20 @@ class LocalTrackingClient(
             )
         for parent_id, parent_partition_key, child_of in parent_relationships:
             parent_root = join_path(self.storage_dir, parent_id)
-            parent_path = application_directory(parent_root, parent_partition_key)
+            # Resolve the parent with the same policy the backend uses to read children.
+            # A parent written by an older version lives at the legacy root; writing the
+            # child pointer to a nested directory would make it invisible to the UI
+            # (review thread r4718554574).
+            parent_resolution = resolve_app_directory(
+                parent_root,
+                parent_partition_key,
+                log_filename=self.LOG_FILENAME,
+                metadata_filename=self.METADATA_FILENAME,
+            )
+            if parent_resolution.status is ResolutionStatus.FOUND and parent_resolution.directory:
+                parent_path = parent_resolution.directory
+            else:
+                parent_path = application_directory(parent_root, parent_partition_key)
             if not os.path.exists(parent_path):
                 # This currently makes the parent directory so that it does not fail
                 # If the parent directory exists we'll just use that
@@ -473,7 +451,22 @@ class LocalTrackingClient(
         if not os.path.exists(app_root):
             logger.info(f"Creating application directory: {app_root}")
             os.makedirs(app_root)
-        application_path = application_directory(app_root, partition_key)
+        # Write-side resolution shares the reader's policy for the upgrade-resume case:
+        # a legacy root that confirms this partition stays canonical, so a resumed run
+        # keeps appending to its original log (fixes the resume history split).
+        # For every other case -- including a legacy root that belongs to a *different*
+        # partition -- a new run is created in its own nested directory. That preserves
+        # partition isolation (I1) and lets a fresh partition reuse an app_id already
+        # present in the legacy layout; the strict cross-partition *load* policy is left
+        # to _resolve_existing_app_dir / resolve_app_directory.
+        legacy_log = join_path(app_root, self.LOG_FILENAME)
+        application_path = None
+        if os.path.exists(legacy_log):
+            legacy_metadata = read_metadata(join_path(app_root, self.METADATA_FILENAME))
+            if partition_matches(legacy_metadata, partition_key):
+                application_path = app_root
+        if application_path is None:
+            application_path = application_directory(app_root, partition_key)
         if not os.path.exists(application_path):
             logger.info(f"Creating partition directory: {application_path}")
             os.makedirs(application_path)

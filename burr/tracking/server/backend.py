@@ -34,14 +34,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from burr.tracking.common import models
 from burr.tracking.common.models import ChildApplicationModel
 from burr.tracking.common.partition_paths import (
-    application_directory,
+    ResolutionStatus,
     join_path,
     log_has_end_entry,
     metadata_partition_key,
     partition_directories,
-    partition_matches,
     partition_segment,
     read_metadata,
+    resolve_app_directory,
 )
 from burr.tracking.server import schema
 from burr.tracking.server.schema import (
@@ -323,55 +323,14 @@ def _resolve_app_directory(
     """
     app_root = join_path(storage_path, project_id, app_id)
     context = f"{project_id}/{app_id}"
-    legacy_log = join_path(app_root, "log.jsonl")
-    if partition_key is not None:
-        nested = application_directory(app_root, partition_key)
-        nested_log = join_path(nested, "log.jsonl")
-        if log_has_end_entry(nested_log):
-            if not partition_matches(_metadata_at(nested), partition_key):
-                raise fastapi.HTTPException(
-                    status_code=400,
-                    detail=f"Partition directory metadata for {context} does not confirm {partition_key!r}.",
-                )
-            return nested
-        if os.path.exists(legacy_log):
-            metadata = _metadata_at(app_root)
-            if partition_matches(metadata, partition_key):
-                return app_root
-            raise fastapi.HTTPException(
-                status_code=400,
-                detail=(
-                    f"Legacy data for {context} belongs to partition "
-                    f"{metadata_partition_key(metadata)!r}, not {partition_key!r}."
-                ),
-            )
-        if os.path.exists(nested_log):
-            if not partition_matches(_metadata_at(nested), partition_key):
-                raise fastapi.HTTPException(
-                    status_code=400,
-                    detail=f"Partition directory metadata for {context} does not confirm {partition_key!r}.",
-                )
-            return nested
+    resolution = resolve_app_directory(app_root, partition_key)
+    if resolution.status is ResolutionStatus.FOUND and resolution.directory:
+        return resolution.directory
+    if resolution.status is ResolutionStatus.NOT_FOUND:
         raise fastapi.HTTPException(status_code=404, detail=f"App: {context} not found")
-
-    if os.path.exists(legacy_log):
-        metadata = _metadata_at(app_root)
-        if partition_matches(metadata, None):
-            return app_root
-        raise fastapi.HTTPException(
-            status_code=400,
-            detail=f"Data for {context} belongs to partition {metadata_partition_key(metadata)!r}; partition_key is required.",
-        )
-    nested_dirs = [
-        directory
-        for directory in partition_directories(app_root)
-        if log_has_end_entry(join_path(directory, "log.jsonl"))
-    ]
-    if nested_dirs:
-        raise fastapi.HTTPException(
-            status_code=400, detail=f"Partition tracking data exists for {context}; select one."
-        )
-    raise fastapi.HTTPException(status_code=404, detail=f"App: {context} not found")
+    # Data exists but cannot be attributed to the requested identity: 400 (bad request),
+    # matching the pre-fix status policy.
+    raise fastapi.HTTPException(status_code=400, detail=f"{context}: {resolution.detail}.")
 
 
 class LocalBackend(BackendBase, AnnotationsBackendMixin):

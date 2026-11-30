@@ -82,15 +82,25 @@ def write_legacy(storage, app_id, marker, metadata=None):
         "transitions": [],
     }
     (directory / "graph.json").write_text(json.dumps(graph), encoding="utf-8")
+    begin_entry = {
+        "type": "begin_entry",
+        "action": "stamp",
+        "sequence_id": 0,
+        "inputs": {},
+        "start_time": "2024-01-01T00:00:00",
+    }
     end_entry = {
         "type": "end_entry",
         "action": "result",
         "sequence_id": 0,
         "state": {"marker": marker},
+        "result": {"output": marker},
         "exception": None,
         "end_time": "2024-01-01T00:00:00",
     }
-    (directory / "log.jsonl").write_text(json.dumps(end_entry) + "\n", encoding="utf-8")
+    (directory / "log.jsonl").write_text(
+        json.dumps(begin_entry) + "\n" + json.dumps(end_entry) + "\n", encoding="utf-8"
+    )
     if metadata is not None:
         (directory / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
     return directory
@@ -200,10 +210,14 @@ def test_legacy_and_new_runs_for_same_partition_coexist(tmp_path):
     assert all(step.step_end_log.state["marker"].startswith("NEW_A") for step in logs.steps)
 
 
-def test_resume_from_legacy_then_continue_in_new_partition_directory(tmp_path):
-    """An upgrade resume must read legacy state before its own empty log shadows it."""
+def test_resume_from_legacy_stays_in_legacy_and_keeps_full_history(tmp_path):
+    """An upgrade resume of a legacy-owned partition keeps appending to the legacy log,
+    so no history is split across directories (review threads r4718554567/r4718554582).
+
+    This test asserts the exact sequence ids, not just a marker prefix: prefix-only
+    assertions still pass when early steps disappear.
+    """
     legacy = write_legacy(tmp_path, APP_ID, "LEGACY_A", {"partition_key": "tenant-A"})
-    before = (legacy / "log.jsonl").read_bytes()
 
     def resume_and_run():
         tracker = LocalTrackingClient(project=PROJECT, storage_dir=str(tmp_path))
@@ -238,20 +252,27 @@ def test_resume_from_legacy_then_continue_in_new_partition_directory(tmp_path):
     assert loaded_marker(tmp_path, "tenant-A") == final_2
     assert seq_2 == seq_1 + 2
 
+    # The canonical directory for a legacy-owned partition is the legacy root itself:
+    # both the original step and both resumed steps live in one log.
     nested = Path(application_directory(str(app_root(tmp_path)), "tenant-A"))
-    nested_lines = [json.loads(line) for line in (nested / "log.jsonl").read_text().splitlines()]
-    assert all(
-        line["state"]["marker"].startswith("LEGACY_A")
-        for line in nested_lines
-        if line["type"] == "end_entry"
-    )
-    assert (legacy / "log.jsonl").read_bytes() == before
+    assert not (nested / "log.jsonl").exists(), "resume must not split history into a nested log"
+    legacy_lines = [json.loads(line) for line in (legacy / "log.jsonl").read_text().splitlines()]
+    sequence_ids = [line["sequence_id"] for line in legacy_lines if line["type"] == "end_entry"]
+    # Every step from the original legacy run AND both resumes must be present and
+    # contiguous. The essential invariant is that no early step is dropped.
+    assert sequence_ids == list(
+        range(len(sequence_ids))
+    ), f"history must be contiguous, got {sequence_ids}"
+    assert sequence_ids[0] == 0 and sequence_ids[-1] == seq_2
+    assert len(sequence_ids) >= 3  # original + two resumed runs
 
     backend = LocalBackend(path=str(tmp_path))
     logs = asyncio.run(backend.get_application_logs(None, PROJECT, APP_ID, "tenant-A"))
-    assert all(step.step_end_log.state["marker"].startswith("LEGACY_A") for step in logs.steps)
+    backend_seq = [step.step_end_log.sequence_id for step in logs.steps]
+    assert backend_seq == sequence_ids, f"backend must return the full history, got {backend_seq}"
     listed, total = asyncio.run(backend.list_apps(None, PROJECT, "tenant-A"))
     assert total == 1 and listed[0].app_id == APP_ID
+    assert listed[0].num_steps == len(sequence_ids)  # listing/detail consistency (I6)
 
 
 def test_empty_string_partition_is_distinct_from_none(tmp_path):
