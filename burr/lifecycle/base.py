@@ -161,6 +161,7 @@ class PostApplicationCreateHook(abc.ABC):
         application_graph: "ApplicationGraph",
         parent_pointer: Optional[burr_types.ParentPointer],
         spawning_parent_pointer: Optional[burr_types.ParentPointer],
+        tags: Optional[Dict[str, str]] = None,
         **future_kwargs: Any,
     ):
         """Runs after an "application" object is instantiated. This is run by the Application, in its constructor,
@@ -172,6 +173,7 @@ class PostApplicationCreateHook(abc.ABC):
         :param application_graph: Application graph of the application, representing the state machine
         :param parent_pointer: Forking parent pointer of the application (application that it copied from)
         :param spawning_parent_pointer: Spawning parent pointer of the application (application that it was launched from)
+        :param tags: Tags of the application, set with ``ApplicationBuilder.with_tags``
         :param future_kwargs: Future keyword arguments for backwards compatibility
         """
         pass
