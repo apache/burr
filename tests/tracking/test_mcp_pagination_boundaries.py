@@ -70,19 +70,35 @@ IDS = {"project_id": PROJECT, "app_id": "three-steps"}
 
 # Each case carries its own expected message so a failure identifies the exact argument.
 INVALID_CALLS = [
-    pytest.param("get_app", {**IDS, "limit": 0}, "limit must be a positive integer", id="get_app-limit-0"),
-    pytest.param("get_app", {**IDS, "limit": -1}, "limit must be a positive integer", id="get_app-limit-neg"),
     pytest.param(
-        "key_history", {**IDS, "key": "n", "limit": 0}, "limit must be a positive integer", id="key_history-limit-0"
+        "get_app", {**IDS, "limit": 0}, "limit must be a positive integer", id="get_app-limit-0"
     ),
     pytest.param(
-        "key_history", {**IDS, "key": "n", "limit": -1}, "limit must be a positive integer", id="key_history-limit-neg"
+        "get_app", {**IDS, "limit": -1}, "limit must be a positive integer", id="get_app-limit-neg"
     ),
     pytest.param(
-        "list_apps", {"project_id": PROJECT, "limit": 0}, "limit must be a positive integer", id="list_apps-limit-0"
+        "key_history",
+        {**IDS, "key": "n", "limit": 0},
+        "limit must be a positive integer",
+        id="key_history-limit-0",
     ),
     pytest.param(
-        "list_apps", {"project_id": PROJECT, "limit": -1}, "limit must be a positive integer", id="list_apps-limit-neg"
+        "key_history",
+        {**IDS, "key": "n", "limit": -1},
+        "limit must be a positive integer",
+        id="key_history-limit-neg",
+    ),
+    pytest.param(
+        "list_apps",
+        {"project_id": PROJECT, "limit": 0},
+        "limit must be a positive integer",
+        id="list_apps-limit-0",
+    ),
+    pytest.param(
+        "list_apps",
+        {"project_id": PROJECT, "limit": -1},
+        "limit must be a positive integer",
+        id="list_apps-limit-neg",
     ),
     pytest.param(
         "list_apps",
