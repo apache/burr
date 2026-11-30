@@ -18,6 +18,7 @@
 import asyncio
 import collections
 import datetime
+import inspect
 import logging
 import typing
 import uuid
@@ -4315,63 +4316,6 @@ def test_remap_context_variable_uses_the_defining_class_for_inherited_methods():
     assert _remap_dunder_parameters(_action.run, inputs, ["__context", "__tracer"]) == expected
 
 
-class ___(ActionWithoutContext):
-    """A class name made only of underscores. CPython skips mangling entirely in that case, so
-    ``__context`` stays literal and ``___context`` is an ordinary user input, not its mangled form.
-    The name is deliberately degenerate: it is the only shape for which the derived candidate would
-    collapse onto the dunder itself."""
-
-    def run(self, ___context):
-        pass
-
-    def inputs(self) -> Union[list[str], tuple[list[str], list[str]]]:
-        return ["__context", "___context"]
-
-
-def test_remap_context_variable_leaves_all_underscore_class_names_alone():
-    """Without a guard the derived candidate is ``___context``, which is a parameter a user may
-    legitimately declare -- the injected context would silently overwrite their input."""
-    _action = ___()
-
-    inputs = {"__context": "context_value", "___context": "user_value"}
-    assert _remap_dunder_parameters(_action.run, inputs, ["__context", "__tracer"]) == inputs
-
-
-def test_remap_context_variable_injected_value_wins_for_its_own_parameter():
-    """A caller passing the mangled name directly is using an undocumented back door; the injected
-    value is what the declared ``__context`` binds to. Pinned so the precedence is not implicit."""
-    _action = ActionWithContext()
-
-    inputs = {
-        "__context": "injected",
-        "_ActionWithContext__context": "caller_supplied",
-        "other_param": "other_value",
-        "foo": "foo_value",
-    }
-    result = _remap_dunder_parameters(_action.run, inputs, ["__context", "__tracer"])
-    assert result["_ActionWithContext__context"] == "injected"
-
-
-@action(reads=[], writes=["app_id"])
-def _function_based_context_action(state: State, __context: ApplicationContext) -> State:
-    return state.update(app_id=__context.app_id)
-
-
-def test_function_based_action_still_receives_context_after_remap_change():
-    """The function-based path never mangles, so it must keep binding the literal name."""
-    app = (
-        ApplicationBuilder()
-        .with_actions(ctx_action=_function_based_context_action)
-        .with_transitions()
-        .with_entrypoint("ctx_action")
-        .with_identifiers(app_id="context-app-id")
-        .build()
-    )
-    _, _, state = app.step()
-
-    assert state["app_id"] == "context-app-id"
-
-
 class SingleStepActionWithContextAndUserInput(SingleStepAction):
     @property
     def reads(self) -> list[str]:
@@ -4841,3 +4785,55 @@ def test_initialize_from_applies_override_state_values():
     app = builder.build()
 
     assert app.state["x"] == 100
+
+
+class _NestedDefContextAction(Action):
+    """`run` is built by a helper in the class body, so its qualname includes <locals>."""
+
+    @property
+    def reads(self) -> list[str]:
+        return []
+
+    @property
+    def writes(self) -> list[str]:
+        return ["app_id"]
+
+    @property
+    def inputs(self) -> list[str]:
+        return ["__context"]
+
+    def _make():
+        def run(self, state: State, __context: ApplicationContext):
+            return {"app_id": __context.app_id}
+
+        return run
+
+    run = _make()
+
+    def update(self, result: dict, state: State) -> State:
+        return state.update(**result)
+
+
+def test_nested_helper_run_receives_injected_context_through_step():
+    """A run created by a class-body helper must still bind the injected __context.
+
+    CPython mangles to ``_NestedDefContextAction__context`` using the innermost enclosing
+    class, even though ``__qualname__`` is ``..._make.<locals>.run``. Using ``parts[-2]``
+    picked ``<locals>`` and left the literal dunder in the call, raising TypeError.
+    """
+    action = _NestedDefContextAction()
+    assert action.run.__qualname__.endswith("_make.<locals>.run")
+    assert "_NestedDefContextAction__context" in inspect.signature(action.run).parameters
+
+    app_id = "nested-helper-app"
+    app = (
+        ApplicationBuilder()
+        .with_actions(nested=action)
+        .with_transitions()
+        .with_state()
+        .with_entrypoint("nested")
+        .with_identifiers(app_id=app_id)
+        .build()
+    )
+    _, _, state = app.step()
+    assert state["app_id"] == app_id

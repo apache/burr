@@ -154,7 +154,16 @@ def _mangled_parameter_for_class(
     parts = (getattr(run_method, "__qualname__", "") or "").split(".")
     if len(parts) < 2:
         return None  # module-level function or lambda: nothing was ever mangled
-    class_name = parts[-2].lstrip("_")
+    # CPython mangles with the innermost enclosing class. A part followed by "<locals>" is a
+    # function, so a run defined by a helper inside the class body still resolves to that class.
+    owners = [
+        part
+        for i, part in enumerate(parts[:-1])
+        if part != "<locals>" and parts[i + 1] != "<locals>"
+    ]
+    if not owners:
+        return None
+    class_name = owners[-1].lstrip("_")
     if not class_name:
         # CPython skips mangling entirely when the class name is only underscores, so no mangled
         # name exists. Deriving one anyway would collapse onto the dunder itself (``___context``),
