@@ -106,6 +106,11 @@ def create_mcp_server(
             return requested
         return max_chars_limit if requested is None else min(requested, max_chars_limit)
 
+    def _positive_limit(value: int, name: str = "limit") -> int:
+        if value < 1:
+            raise ToolError(f"{name} must be a positive integer, got {value}")
+        return value
+
     def _request(ctx: Context):
         # Backends take the HTTP request for auth; pass the one MCP arrived on.
         return getattr(ctx.request_context, "request", None)
@@ -163,7 +168,15 @@ def create_mcp_server(
             limit: int = 20,
             offset: int = 0,
         ) -> dict[str, Any]:
-            """Lists apps (runs) in a project, most recently written first."""
+            """Lists apps (runs) in a project, most recently written first.
+
+            ``limit`` must be a positive integer and ``offset`` must be non-negative.
+            A positive ``limit`` keeps its existing meaning: at most that many apps,
+            starting at ``offset``.
+            """
+            limit = _positive_limit(limit)
+            if offset < 0:
+                raise ToolError(f"offset must be non-negative, got {offset}")
             apps, total = await _call(
                 backend.list_apps(
                     _request(ctx), project_id, partition_key, limit=limit, offset=offset
@@ -195,7 +208,9 @@ def create_mcp_server(
             """Returns an app's graph and a one-line summary of its steps (no state).
 
             Shows the last ``limit`` steps, or ``limit`` steps from sequence_id ``start``.
+            ``limit`` must be a positive integer.
             """
+            limit = _positive_limit(limit)
             logs = await _logs(ctx, project_id, app_id, partition_key)
             graph = logs.application
             if start is None:
@@ -300,7 +315,9 @@ def create_mcp_server(
             """Lists the steps where a state key changed, with its new value (the last ``limit``).
 
             Values longer than ``max_chars`` are previewed; pass ``max_chars=None`` for full values.
+            ``limit`` must be a positive integer.
             """
+            limit = _positive_limit(limit)
             max_chars = _max_chars(max_chars)
             logs = await _logs(ctx, project_id, app_id, partition_key)
             history, missing = [], object()
