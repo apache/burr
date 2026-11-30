@@ -647,9 +647,9 @@ def test_async_aclose_race_reports_the_early_stop_not_the_cancellation():
 
     asyncio.run(run())
     reported = spy.exceptions
-    assert reported == ["GeneratorExit"], (
-        f"the step's own early-stop exception was replaced by {reported}"
-    )
+    assert reported == [
+        "GeneratorExit"
+    ], f"the step's own early-stop exception was replaced by {reported}"
     assert persister.statuses == ["failed"], "a stream closed before completing is a failed step"
     assert gate.cleanup_count == 1, "the action's cleanup must run exactly once"
 
