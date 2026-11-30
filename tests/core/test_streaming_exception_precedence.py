@@ -612,11 +612,12 @@ def gated_async_stream(gate: StreamGate):
 
 
 def test_async_aclose_race_reports_the_early_stop_not_the_cancellation():
-    """``aclose()`` in flight, the iterator finalizer parked on ``_close_future``, then cancelled.
+    """Exception ownership only: an early stop must not be reported as the waiter's cancellation.
 
-    The step was stopped early, so the step's error is ``GeneratorExit`` -- that is what
-    ``aclose`` promises to report. Reading the thread's current exception in the ``finally``
-    reported the *caller's* ``CancelledError`` instead, which is a different step outcome.
+    This case pins that the step's report is ``GeneratorExit`` rather than the cancelled
+    finalizer's ``CancelledError``. It deliberately does not assert that reporting waits for
+    cleanup. The separate timing/ownership race -- a waiter can report while the close owner
+    is still unwinding the action -- is a confirmed pre-existing issue and is not fixed here.
     """
     gate = StreamGate()
     gate.block_cleanup = True
@@ -646,7 +647,9 @@ def test_async_aclose_race_reports_the_early_stop_not_the_cancellation():
 
     asyncio.run(run())
     reported = spy.exceptions
-    assert reported == ["GeneratorExit"], f"the early stop was reported as {reported}"
+    assert reported == ["GeneratorExit"], (
+        f"the step's own early-stop exception was replaced by {reported}"
+    )
     assert persister.statuses == ["failed"], "a stream closed before completing is a failed step"
     assert gate.cleanup_count == 1, "the action's cleanup must run exactly once"
 
