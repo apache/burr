@@ -868,6 +868,16 @@ def _build_reproducible_artifacts(source_artifact: str, output_dir: str) -> tupl
         if os.path.exists(dist_dir):
             shutil.rmtree(dist_dir)
 
+        # Official sdist builds install LICENSE-sdist as LICENSE in the staged
+        # source tree. Mirror that contract for source-archive rebuilds so the
+        # rebuilt sdist is byte-for-byte comparable to the release sdist.
+        # A fallback sdist already carries its own LICENSE and has no
+        # LICENSE-sdist, so it is intentionally left untouched.
+        sdist_license = project_root / "LICENSE-sdist"
+        if sdist_license.is_file():
+            shutil.copyfile(sdist_license, project_root / "LICENSE")
+            sdist_license.unlink()
+
         sdist_result = subprocess.run(
             ["flit", "build", "--format", "sdist"],
             cwd=project_root,
