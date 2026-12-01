@@ -15,8 +15,10 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import hashlib
 import importlib.util
 import os
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -448,3 +450,182 @@ def test_verify_licenses_runs_rat_on_wheel_in_addition_to_tarball(tmp_path, monk
     assert result is True
     assert str(tar_path) in rat_targets
     assert str(wheel_path) in rat_targets
+
+
+def _sdist_fixture(tmp_path, *, with_source=True):
+    """Create a valid release/rebuilt sdist pair that is byte-identical."""
+    artifacts = tmp_path / "dist"
+    artifacts.mkdir()
+    rebuilt = tmp_path / "rebuilt"
+    rebuilt.mkdir()
+    sdist = artifacts / "apache-burr-0.41.0-incubating-sdist.tar.gz"
+    _write_tar_gz(sdist, "sdist-root", {"README.md": b"release sdist"})
+    rebuilt_sdist = rebuilt / "apache_burr-0.41.0.tar.gz"
+    shutil.copy2(sdist, rebuilt_sdist)
+    assert (
+        hashlib.sha512(sdist.read_bytes()).hexdigest()
+        == hashlib.sha512(rebuilt_sdist.read_bytes()).hexdigest()
+    )
+    if with_source:
+        _write_tar_gz(
+            artifacts / "apache-burr-0.41.0-incubating-src.tar.gz",
+            "src-root",
+            {"README.md": b"source archive"},
+        )
+    return artifacts, sdist, rebuilt, rebuilt_sdist
+
+
+def _stub_copy_build(rebuilt):
+    def fake_build(source_artifact, output_dir):
+        for name in os.listdir(rebuilt):
+            shutil.copy2(os.path.join(rebuilt, name), os.path.join(output_dir, name))
+        return True, "ok"
+
+    return fake_build
+
+
+def _unexpected_build(*args, **kwargs):
+    raise AssertionError("rebuild must not run for ambiguous input")
+
+
+def test_verify_reproducible_build_rejects_multiple_release_sdists_before_build(
+    tmp_path, monkeypatch
+):
+    """Regression: a second release sdist fails before the expensive rebuild."""
+    artifacts, _, rebuilt, _ = _sdist_fixture(tmp_path, with_source=True)
+    _write_tar_gz(
+        artifacts / "apache-burr-0.42.0-incubating-sdist.tar.gz",
+        "other-root",
+        {"README.md": b"corrupt"},
+    )
+
+    monkeypatch.setattr(verify, "_build_reproducible_artifacts", _unexpected_build)
+    monkeypatch.setattr(verify.shutil, "which", lambda _: "/usr/bin/flit")
+    summary = verify.VerificationSummary()
+
+    assert verify.verify_reproducible_build(str(artifacts), summary) is False
+    assert any(
+        result.status == verify.FAIL and "exactly one release sdist" in result.details
+        for result in summary.results
+    )
+
+
+def test_compare_rebuilt_artifacts_rejects_ambiguous_rebuilt_sdists(tmp_path):
+    """Regression: two rebuilt sdists fail instead of silently taking [0]."""
+    artifacts, _, rebuilt, _ = _sdist_fixture(tmp_path, with_source=False)
+    _write_tar_gz(rebuilt / "apache_burr-0.42.0.tar.gz", "other-root", {"README.md": b"corrupt"})
+
+    summary = verify.VerificationSummary()
+    assert (
+        verify._compare_rebuilt_artifacts(
+            str(artifacts), str(rebuilt), verify._release_artifact_map(str(artifacts)), summary
+        )
+        is False
+    )
+    assert any(
+        result.status == verify.FAIL and "exactly one rebuilt sdist" in result.details
+        for result in summary.results
+    )
+
+
+def test_verify_reproducible_build_rejects_multiple_source_archives(tmp_path, monkeypatch):
+    """Regression: two source archives are ambiguous even if the sdist pair matches."""
+    artifacts, _, rebuilt, _ = _sdist_fixture(tmp_path, with_source=True)
+    _write_tar_gz(
+        artifacts / "apache-burr-0.42.0-incubating-src.tar.gz",
+        "other-root",
+        {"README.md": b"other source"},
+    )
+
+    monkeypatch.setattr(verify, "_build_reproducible_artifacts", _unexpected_build)
+    monkeypatch.setattr(verify.shutil, "which", lambda _: "/usr/bin/flit")
+    summary = verify.VerificationSummary()
+
+    assert verify.verify_reproducible_build(str(artifacts), summary) is False
+    assert any(
+        result.status == verify.FAIL and "exactly one source archive" in result.details
+        for result in summary.results
+    )
+
+
+def test_verify_reproducible_build_rejects_multiple_fallback_sdists(tmp_path, monkeypatch):
+    """Regression: without a source archive, two sdist fallbacks are ambiguous."""
+    artifacts, _, rebuilt, _ = _sdist_fixture(tmp_path, with_source=False)
+    _write_tar_gz(
+        artifacts / "apache-burr-0.42.0-incubating-sdist.tar.gz",
+        "other-root",
+        {"README.md": b"other sdist"},
+    )
+
+    monkeypatch.setattr(verify, "_build_reproducible_artifacts", _unexpected_build)
+    monkeypatch.setattr(verify.shutil, "which", lambda _: "/usr/bin/flit")
+    summary = verify.VerificationSummary()
+
+    assert verify.verify_reproducible_build(str(artifacts), summary) is False
+    assert any(
+        result.status == verify.FAIL and "exactly one source archive or sdist" in result.details
+        for result in summary.results
+    )
+
+
+def test_verify_reproducible_build_accepts_single_fallback_sdist(tmp_path, monkeypatch):
+    """Compatibility: a single sdist remains a valid fallback rebuild source."""
+    artifacts, _, rebuilt, _ = _sdist_fixture(tmp_path, with_source=False)
+    monkeypatch.setattr(verify, "_build_reproducible_artifacts", _stub_copy_build(rebuilt))
+    monkeypatch.setattr(verify.shutil, "which", lambda _: "/usr/bin/flit")
+    summary = verify.VerificationSummary()
+
+    assert verify.verify_reproducible_build(str(artifacts), summary) is True
+    assert any(
+        result.name == "Rebuilt sdist checksum" and result.status == verify.PASS
+        for result in summary.results
+    )
+
+
+def test_verify_reproducible_build_accepts_normal_source_and_sdist(tmp_path, monkeypatch):
+    """Compatibility: the normal one-source/one-sdist/one-wheel set still passes."""
+    artifacts, _, rebuilt, _ = _sdist_fixture(tmp_path, with_source=True)
+    wheel = artifacts / "apache_burr-0.41.0-py3-none-any.whl"
+    _write_wheel(
+        wheel,
+        {
+            "apache_burr-0.41.0.dist-info/METADATA": b"Metadata-Version: 2.4\nName: apache-burr\n",
+            "apache_burr-0.41.0.dist-info/WHEEL": b"Wheel-Version: 1.0\n",
+        },
+    )
+    shutil.copy2(wheel, rebuilt / wheel.name)
+
+    monkeypatch.setattr(verify, "_build_reproducible_artifacts", _stub_copy_build(rebuilt))
+    monkeypatch.setattr(verify.shutil, "which", lambda _: "/usr/bin/flit")
+    summary = verify.VerificationSummary()
+
+    assert verify.verify_reproducible_build(str(artifacts), summary) is True
+    assert {result.status for result in summary.results} == {verify.PASS}
+
+
+def test_verify_reproducible_build_compares_multiple_wheels(tmp_path, monkeypatch):
+    """Compatibility: multiple valid wheels keep the existing per-name comparison."""
+    artifacts, _, rebuilt, _ = _sdist_fixture(tmp_path, with_source=True)
+    for version in ("0.41.0", "0.42.0"):
+        wheel = artifacts / f"apache_burr-{version}-py3-none-any.whl"
+        _write_wheel(
+            wheel,
+            {
+                f"apache_burr-{version}.dist-info/METADATA": b"Metadata-Version: 2.4\n",
+                f"apache_burr-{version}.dist-info/WHEEL": b"Wheel-Version: 1.0\n",
+            },
+        )
+        shutil.copy2(wheel, rebuilt / wheel.name)
+
+    monkeypatch.setattr(verify, "_build_reproducible_artifacts", _stub_copy_build(rebuilt))
+    monkeypatch.setattr(verify.shutil, "which", lambda _: "/usr/bin/flit")
+    summary = verify.VerificationSummary()
+
+    assert verify.verify_reproducible_build(str(artifacts), summary) is True
+    assert (
+        sum(
+            result.name.startswith("Rebuilt wheel contents:") and result.status == verify.PASS
+            for result in summary.results
+        )
+        == 2
+    )
