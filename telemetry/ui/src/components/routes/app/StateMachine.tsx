@@ -22,6 +22,7 @@ import { Tabs } from '../../common/tabs';
 import { DataView } from './DataView';
 import { ActionView } from './ActionView';
 import { GraphView } from './GraphView';
+import { StateFieldSelection, selectedFieldForApplication } from './stateFieldHighlight';
 import { InsightsView } from './InsightsView';
 import { ReproduceView } from './ReproduceView';
 import { useContext } from 'react';
@@ -40,6 +41,8 @@ const NoStepSelected = () => {
 
 export const AppStateView = (props: {
   steps: Step[];
+  selectedStateField?: StateFieldSelection;
+  onSelectStateField: (selection: StateFieldSelection | undefined) => void;
   stateMachine: ApplicationModel;
   highlightedActions: Step[] | undefined;
   hoverAction: Step | undefined;
@@ -103,7 +106,25 @@ export const AppStateView = (props: {
             <NoStepSelected />
           ))}
         {tab === 'code' &&
-          (currentStep ? <ActionView currentAction={actionModel} /> : <NoStepSelected />)}
+          (currentStep ? (
+            <ActionView
+              currentAction={actionModel}
+              selectedStateField={selectedFieldForApplication(
+                props.selectedStateField,
+                props.graphAppId,
+                props.graphPartitionKey
+              )}
+              onSelectStateField={(field) =>
+                props.onSelectStateField(
+                  field === undefined
+                    ? undefined
+                    : { field, appId: props.graphAppId, partitionKey: props.graphPartitionKey }
+                )
+              }
+            />
+          ) : (
+            <NoStepSelected />
+          ))}
         {tab === 'graph' && (
           <GraphView
             stateMachine={props.stateMachine}
@@ -112,6 +133,8 @@ export const AppStateView = (props: {
             hoverAction={props.hoverAction}
             appId={props.graphAppId}
             partitionKey={props.graphPartitionKey}
+            selectedStateField={props.selectedStateField}
+            onClearStateField={() => props.onSelectStateField(undefined)}
           />
         )}
         {tab === 'insights' && (
