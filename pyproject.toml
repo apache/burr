@@ -23,7 +23,7 @@ build-backend = "flit_core.buildapi"
 name = "apache-burr"
 version = "0.43.0"
 dependencies = [] # yes, there are none
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [
   {name = "Elijah ben Izzy", email = "elijah@apache.org"},
   {name = "Stefan Krawczyk", email = "stefan@apache.org"},
@@ -84,11 +84,16 @@ redis = [
   "redis"
 ]
 
+aerospike = [
+  "aerospike>=19.0.0; python_version >= \"3.10\""
+]
+
 release = [
   "jinja2",
 ]
 
 tests = [
+  "anyio",
   "pytest",
   "pytest-asyncio",
   "apache-burr[graphviz]",
@@ -103,6 +108,7 @@ tests = [
   "apache-burr[psycopg2]",
   "apache-burr[pymongo]",
   "apache-burr[redis]",
+  "apache-burr[aerospike]",
   "apache-burr[opentelemetry]",
   "apache-burr[langfuse]",
   "apache-burr[haystack]",
@@ -123,6 +129,7 @@ documentation = [
   "apache-burr[psycopg2]",
   "apache-burr[pymongo]",
   "apache-burr[redis]",
+  "apache-burr[aerospike]",
   "apache-burr[ray]",
   "apache-burr[streamlit]",
   "sphinxcontrib-googleanalytics"
@@ -163,6 +170,11 @@ tracking-server = [
   "jinja2",
   "openai", # temporary for the demo, we will likely remove
   "typing-inspect",
+]
+
+mcp = [
+  "apache-burr[tracking-server]",
+  "mcp>=2,<3",
 ]
 
 pydantic = [
@@ -330,6 +342,7 @@ exclude = [
   "examples/recursive/**",
   "examples/simple-chatbot-intro/**",
   "examples/simulation/**",
+  "examples/streaming-early-stop/**",
   "examples/streaming-overview/**",
   "examples/talks/**",
   "examples/templates/**",
