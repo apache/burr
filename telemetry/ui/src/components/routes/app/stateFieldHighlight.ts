@@ -28,6 +28,7 @@ export type StateFieldSelection = {
 export type StateFieldAccess = 'read' | 'write' | 'read-write';
 
 /** Return the selected field only when the supplied app and partition match its scope. */
+/** Return the selected field only for its original application and partition. */
 export const selectedFieldForApplication = (
   selection: StateFieldSelection | undefined,
   appId: string,
@@ -38,6 +39,7 @@ export const selectedFieldForApplication = (
     : undefined;
 
 /** Map action names to their declared access for a field, or an empty map when cleared. */
+/** Map action names to their declared access for a field; no selection gives an empty map. */
 export const stateFieldAccessByAction = (
   actions: ActionModel[],
   field: string | undefined
