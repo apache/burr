@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import hashlib
 import importlib.util
 import os
 import sys
@@ -448,3 +449,81 @@ def test_verify_licenses_runs_rat_on_wheel_in_addition_to_tarball(tmp_path, monk
     assert result is True
     assert str(tar_path) in rat_targets
     assert str(wheel_path) in rat_targets
+
+
+def test_verify_artifact_checksum_reports_malformed_file_without_exception(tmp_path):
+    """Regression: malformed .sha512 must be a structured FAIL, never an exception."""
+    payload = b"artifact payload"
+    artifact = tmp_path / "sample.bin"
+    artifact.write_bytes(payload)
+    checksum = tmp_path / "sample.bin.sha512"
+
+    for content in ("", "   \n\t\n", b"\xff\xfe1234"):
+        if isinstance(content, bytes):
+            checksum.write_bytes(content)
+        else:
+            checksum.write_text(content, encoding="utf-8")
+
+        summary = verify.VerificationSummary()
+        assert verify._verify_artifact_checksum(str(artifact), str(checksum), summary) is False
+        assert any(
+            result.status == verify.FAIL and result.name == "SHA512 checksum: sample.bin"
+            for result in summary.results
+        )
+
+
+def test_verify_artifact_checksum_reports_read_failure_without_exception(tmp_path, monkeypatch):
+    """Regression: a deterministic OSError while reading .sha512 becomes a FAIL."""
+    artifact = tmp_path / "sample.bin"
+    artifact.write_bytes(b"artifact payload")
+    checksum = tmp_path / "sample.bin.sha512"
+    checksum.write_text("0" * 128, encoding="utf-8")
+
+    real_open = open
+
+    def failing_open(path, *args, **kwargs):
+        if str(path) == str(checksum):
+            raise OSError("deterministic read failure")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", failing_open)
+    summary = verify.VerificationSummary()
+
+    assert verify._verify_artifact_checksum(str(artifact), str(checksum), summary) is False
+    assert any(
+        result.status == verify.FAIL and "unreadable checksum file" in result.details
+        for result in summary.results
+    )
+
+
+def test_verify_artifact_checksum_accepts_existing_formats_with_real_hashes(tmp_path):
+    """Compatibility: all currently accepted digest layouts still PASS with real hashes."""
+    payload = b"artifact payload"
+    artifact = tmp_path / "sample.bin"
+    artifact.write_bytes(payload)
+    checksum = tmp_path / "sample.bin.sha512"
+    digest = hashlib.sha512(payload).hexdigest()
+
+    for content in (
+        digest,
+        f"{digest}  sample.bin\n",
+        f"{digest} sample.bin\n",
+        f"  {digest}  \n",
+        f"{digest}\n",
+    ):
+        checksum.write_text(content, encoding="utf-8")
+        summary = verify.VerificationSummary()
+        assert verify._verify_artifact_checksum(str(artifact), str(checksum), summary) is True
+        assert summary.ok is True
+
+
+def test_verify_artifact_checksum_reports_mismatch_with_real_hash(tmp_path):
+    """Compatibility: a well-formed but non-matching digest remains a structured FAIL."""
+    artifact = tmp_path / "sample.bin"
+    artifact.write_bytes(b"artifact payload")
+    checksum = tmp_path / "sample.bin.sha512"
+    checksum.write_text(f"{'0' * 128}  sample.bin\n", encoding="utf-8")
+
+    summary = verify.VerificationSummary()
+    assert verify._verify_artifact_checksum(str(artifact), str(checksum), summary) is False
+    assert any(result.status == verify.FAIL for result in summary.results)

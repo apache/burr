@@ -586,9 +586,20 @@ def _verify_artifact_checksum(artifact_path: str, checksum_path: str) -> bool:
         print(f"    ✗ Checksum file not found: {checksum_path}")
         return False
 
-    # Read expected checksum
-    with open(checksum_path, "r", encoding="utf-8") as f:
-        expected_checksum = f.read().strip().split()[0]
+    # Read expected checksum. A checksum file with no fields is malformed, not
+    # an indexable list; report it as a failed check rather than raising.
+    try:
+        with open(checksum_path, "r", encoding="utf-8") as f:
+            checksum_fields = f.read().strip().split()
+    except (OSError, UnicodeError) as exc:
+        print(f"    ✗ Unable to read checksum file: {exc}")
+        return False
+
+    if not checksum_fields:
+        print("    ✗ Checksum file is empty or malformed")
+        return False
+
+    expected_checksum = checksum_fields[0]
 
     # Calculate actual checksum
     sha512_hash = hashlib.sha512()
