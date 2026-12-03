@@ -149,6 +149,33 @@ def test_graph_builder_rejects_transition_after_default():
         builder.with_transitions(("counter", "counter", Condition.expr("count < 10")))
 
 
+def test_graph_builder_allows_condition_named_default_before_fallback():
+    graph = (
+        GraphBuilder()
+        .with_actions(counter=base_counter_action, result=Result("count"))
+        .with_transitions(("counter", "counter", Condition.expr("default")))
+        .with_transitions(("counter", "result"))
+        .build()
+    )
+
+    assert graph.get_next_node("counter", State({"default": True}), "counter").name == "counter"
+    assert graph.get_next_node("counter", State({"default": False}), "counter").name == "result"
+
+
+def test_graph_builder_with_graph_rejects_transition_after_default():
+    graph = (
+        GraphBuilder()
+        .with_actions(counter=base_counter_action)
+        .with_transitions(("counter", "counter", Condition.expr("count < 10")))
+        .build()
+    )
+    builder = GraphBuilder().with_actions(result=Result("count"))
+    builder.with_transitions(("counter", "result"))
+
+    with pytest.raises(ValueError, match="unreachable"):
+        builder.with_graph(graph)
+
+
 def test_graph_builder_with_graph():
     graph1 = (
         GraphBuilder()

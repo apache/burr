@@ -77,7 +77,7 @@ def _validate_transition_order(
     from_: str, to: str, condition: Condition, exhausted: Set[str]
 ) -> None:
     """Ensure default transitions are terminal for each source action."""
-    if condition.name == "default":
+    if condition is default:
         if from_ in exhausted:
             raise ValueError(
                 f"Transition `{from_}` -> `{to}` is redundant -- "
@@ -343,7 +343,7 @@ class GraphBuilder:
         exhausted = {
             from_
             for from_, _, existing_condition in self.transitions
-            if existing_condition.name == "default"
+            if existing_condition is default
         }
         new_transitions = []
         for transition in transitions:
@@ -379,7 +379,7 @@ class GraphBuilder:
         exhausted = {
             from_
             for from_, _, existing_condition in self.transitions
-            if existing_condition.name == "default"
+            if existing_condition is default
         }
         new_transitions = []
         for transition in graph.transitions:
