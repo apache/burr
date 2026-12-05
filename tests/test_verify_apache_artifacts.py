@@ -448,3 +448,83 @@ def test_verify_licenses_runs_rat_on_wheel_in_addition_to_tarball(tmp_path, monk
     assert result is True
     assert str(tar_path) in rat_targets
     assert str(wheel_path) in rat_targets
+
+
+def test_build_reproducible_artifacts_stages_sdist_license_from_source_archive(
+    tmp_path, monkeypatch
+):
+    """Regression: match the release helper's LICENSE-sdist substitution."""
+    source = tmp_path / "apache-burr-0.43.0-incubating-src.tar.gz"
+    _write_tar_gz(
+        source,
+        "apache-burr-0.43.0-incubating-src",
+        {
+            "LICENSE": b"full source license",
+            "LICENSE-sdist": b"sdist license",
+            "README.md": b"content",
+        },
+    )
+    observed = {}
+
+    class Result:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(command, **kwargs):
+        if command[:3] == ["flit", "build", "--format"] and command[3] == "sdist":
+            root = Path(kwargs["cwd"])
+            observed["license"] = (root / "LICENSE").read_bytes()
+            observed["sdist_license_exists"] = (root / "LICENSE-sdist").exists()
+            dist = root / "dist"
+            dist.mkdir()
+            (dist / "apache_burr-0.43.0.tar.gz").write_bytes(b"sdist")
+        return Result()
+
+    monkeypatch.setattr(verify.subprocess, "run", fake_run)
+    monkeypatch.setattr(verify, "_build_reproducible_wheel", lambda *args: (True, "ok"))
+    output = tmp_path / "rebuilt"
+    output.mkdir()
+
+    ok, _ = verify._build_reproducible_artifacts(str(source), str(output))
+
+    assert ok is True
+    assert observed["license"] == b"sdist license"
+    assert observed["sdist_license_exists"] is False
+
+
+def test_build_reproducible_artifacts_leaves_sdist_fallback_license_untouched(
+    tmp_path, monkeypatch
+):
+    """Compatibility: an sdist fallback already has its own LICENSE."""
+    source = tmp_path / "apache_burr-0.43.0.tar.gz"
+    _write_tar_gz(
+        source,
+        "apache_burr-0.43.0",
+        {"LICENSE": b"sdist license", "README.md": b"content"},
+    )
+    observed = {}
+
+    class Result:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(command, **kwargs):
+        if command[:3] == ["flit", "build", "--format"] and command[3] == "sdist":
+            root = Path(kwargs["cwd"])
+            observed["license"] = (root / "LICENSE").read_bytes()
+            dist = root / "dist"
+            dist.mkdir()
+            (dist / "apache_burr-0.43.0.tar.gz").write_bytes(b"sdist")
+        return Result()
+
+    monkeypatch.setattr(verify.subprocess, "run", fake_run)
+    monkeypatch.setattr(verify, "_build_reproducible_wheel", lambda *args: (True, "ok"))
+    output = tmp_path / "rebuilt"
+    output.mkdir()
+
+    ok, _ = verify._build_reproducible_artifacts(str(source), str(output))
+
+    assert ok is True
+    assert observed["license"] == b"sdist license"
