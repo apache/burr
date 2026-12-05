@@ -1602,6 +1602,10 @@ class Application(Generic[ApplicationStateType]):
             raise
 
         # we need to track if there's any exceptions that occur during this
+        # Whether post_run_step has been dispatched for this step. The non-streaming
+        # branch reports the step itself; a failure inside that report must not be
+        # reported again by the outer handler as if the step had never been reported.
+        post_run_step_dispatched = False
         try:
 
             def process_result(
@@ -1640,6 +1644,9 @@ class Application(Generic[ApplicationStateType]):
                 # In this case we are halting at a non-streaming condition
                 # This is allowed as we want to maintain a more consistent API
                 action, result, state = self._step(inputs=inputs, _run_hooks=False)
+                # Mark before dispatch: a hook that raises must not cause a second
+                # report from the outer exception handler.
+                post_run_step_dispatched = True
                 self._adapter_set.call_all_lifecycle_hooks_sync(
                     "post_run_step",
                     app_id=self._uid,
@@ -1692,16 +1699,17 @@ class Application(Generic[ApplicationStateType]):
             # We only want to raise this in the case of an exception
             # otherwise, this will get delegated to the finally
             # block of the streaming result container
-            self._adapter_set.call_all_lifecycle_hooks_sync(
-                "post_run_step",
-                app_id=self._uid,
-                partition_key=self._partition_key,
-                action=next_action,
-                state=self._state,
-                result=None,
-                sequence_id=self.sequence_id,
-                exception=e,
-            )
+            if not post_run_step_dispatched:
+                self._adapter_set.call_all_lifecycle_hooks_sync(
+                    "post_run_step",
+                    app_id=self._uid,
+                    partition_key=self._partition_key,
+                    action=next_action,
+                    state=self._state,
+                    result=None,
+                    sequence_id=self.sequence_id,
+                    exception=e,
+                )
             call_execute_method_wrapper.call_post(self, e)
             raise
         return next_action, StreamingResultContainer(
@@ -1858,6 +1866,9 @@ class Application(Generic[ApplicationStateType]):
         except Exception as e:
             await call_execute_method_wrapper.acall_post(self, e)
             raise
+        # See the synchronous stream_result: mark before the non-streaming branch
+        # dispatches post_run_step so a failing hook is not reported twice.
+        post_run_step_dispatched = False
         try:
 
             def process_result(
@@ -1896,6 +1907,8 @@ class Application(Generic[ApplicationStateType]):
                 # In this case we are halting at a non-streaming condition
                 # This is allowed as we want to maintain a more consistent API
                 action, result, state = await self._astep(inputs=inputs, _run_hooks=False)
+                # Mark before dispatch (see the synchronous path).
+                post_run_step_dispatched = True
                 await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
                     "post_run_step",
                     app_id=self._uid,
@@ -1962,16 +1975,17 @@ class Application(Generic[ApplicationStateType]):
             # We only want to raise this in the case of an exception
             # otherwise, this will get delegated to the finally
             # block of the streaming result container
-            await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
-                "post_run_step",
-                app_id=self._uid,
-                partition_key=self._partition_key,
-                action=next_action,
-                state=self._state,
-                result=None,
-                sequence_id=self.sequence_id,
-                exception=e,
-            )
+            if not post_run_step_dispatched:
+                await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
+                    "post_run_step",
+                    app_id=self._uid,
+                    partition_key=self._partition_key,
+                    action=next_action,
+                    state=self._state,
+                    result=None,
+                    sequence_id=self.sequence_id,
+                    exception=e,
+                )
             await call_execute_method_wrapper.acall_post(self, e)
             await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
                 "post_end_stream",
