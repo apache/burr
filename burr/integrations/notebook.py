@@ -103,7 +103,7 @@ def launch_ui_jupyter():
     PORT = 7241
     process = subprocess.Popen(
         [
-            "python",
+            sys.executable,
             "-c",
             f"import uvicorn; from burr.tracking.server.run import app; uvicorn.run(app, host='{HOST}', port={PORT})",
         ],
