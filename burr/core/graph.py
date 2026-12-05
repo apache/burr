@@ -180,7 +180,15 @@ class Graph:
             return self._action_map[entrypoint]
         possibilities = self._adjacency_map[prior_step]
         for next_action, condition in possibilities:
-            if condition.run(state)[Condition.KEY]:
+            matched = bool(condition.run(state)[Condition.KEY])
+            logger.debug(
+                "Transition %s -> %s, condition %r: %s",
+                prior_step,
+                next_action,
+                condition.name,
+                matched,
+            )
+            if matched:
                 return self._action_map[next_action]
         return None
 

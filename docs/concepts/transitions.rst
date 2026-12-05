@@ -110,3 +110,19 @@ All keys present in the condition (E.G. ``foo`` and ``epochs`` above) must be pr
     default condition will be used.
 
 See the :ref:`transition docs <transitionref>` for more information on the transition API.
+
+------------------------------
+Debugging transition selection
+------------------------------
+
+Enable ``DEBUG`` logging for ``burr.core.graph`` to see each transition condition as Burr evaluates it.
+
+.. code-block:: python
+
+    import logging
+
+    logging.basicConfig()
+    logging.getLogger("burr.core.graph").setLevel(logging.DEBUG)
+
+Each message shows the source and target actions, the condition name, and whether it matched.
+Burr stops checking outgoing conditions at the first match, so only the conditions it evaluated appear in the log.
