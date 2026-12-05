@@ -84,7 +84,7 @@ def launch_ui_colab():
     burr_ui_url = eval_js(f"google.colab.kernel.proxyPort({PORT})")
     process = subprocess.Popen(
         [
-            "python",
+            sys.executable,
             "-c",
             f"import uvicorn; from burr.tracking.server.run import app; uvicorn.run(app, host='127.0.0.1', port={PORT})",
         ],
