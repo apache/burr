@@ -4116,6 +4116,61 @@ def test_application_post_application_create_hook():
     assert tracker.call_count == 1
 
 
+class _TagsRecorder(PostApplicationCreateHook):
+    def __init__(self):
+        self.tags = None
+
+    def post_application_create(self, *, tags: Dict[str, str], **future_kwargs: Any):
+        self.tags = tags
+
+
+def _counter_builder() -> ApplicationBuilder:
+    return (
+        ApplicationBuilder()
+        .with_actions(counter=base_counter_action)
+        .with_transitions(("counter", "counter"))
+        .with_state(count=0)
+        .with_entrypoint("counter")
+    )
+
+
+def test_application_builder_with_tags_passes_tags_to_hooks():
+    recorder = _TagsRecorder()
+    app = (
+        _counter_builder()
+        .with_tags({"env": "prod", "prompt": "v2"})
+        .with_tags({"prompt": "v3", "url": "http://localhost:8000"})
+        .with_hooks(recorder)
+        .build()
+    )
+    expected = {"env": "prod", "prompt": "v3", "url": "http://localhost:8000"}
+    assert recorder.tags == expected
+    assert app.tags == expected
+    app.tags["env"] = "dev"
+    assert app.tags == expected
+
+
+def test_application_builder_without_tags_passes_no_tags():
+    recorder = _TagsRecorder()
+    app = _counter_builder().with_hooks(recorder).build()
+    assert recorder.tags == {}
+    assert app.tags == {}
+
+
+@pytest.mark.parametrize(
+    "tags, message",
+    [
+        ({"env": 1}, "must be strings"),
+        ({1: "prod"}, "must be strings"),
+        ({"": "prod"}, "must not be empty"),
+        ({"env:name": "prod"}, "contain ':'"),
+    ],
+)
+def test_application_builder_with_tags_rejects_invalid_tags(tags, message):
+    with pytest.raises(ValueError, match=message):
+        _counter_builder().with_tags(tags)
+
+
 async def test_application_gives_graph():
     counter_action = base_counter_action.with_name("counter")
     result_action = Result("count").with_name("result")

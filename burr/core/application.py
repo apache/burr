@@ -907,6 +907,7 @@ class Application(Generic[ApplicationStateType]):
         parallel_executor_factory: Optional[Executor] = None,
         state_persister: Union[BaseStateSaver, LifecycleAdapter, None] = None,
         state_initializer: Union[BaseStateLoader, LifecycleAdapter, None] = None,
+        tags: Optional[Dict[str, str]] = None,
     ):
         """Instantiates an Application. This is an internal API -- use the builder!
 
@@ -920,6 +921,7 @@ class Application(Generic[ApplicationStateType]):
             So if this starts at 0, the first one you will see will be 1.
         :param adapter_set: Set of lifecycle adapters
         :param builder: Builder that created this application
+        :param tags: Tags of the application, see :py:meth:`ApplicationBuilder.with_tags`
         """
         self._partition_key = partition_key
         self._uid = uid
@@ -958,6 +960,7 @@ class Application(Generic[ApplicationStateType]):
         self._spawning_parent_pointer = spawning_parent_pointer
         self._state_initializer = state_initializer
         self._state_persister = state_persister
+        self._tags = dict(tags) if tags is not None else {}
         self._adapter_set.call_all_lifecycle_hooks_sync(
             "post_application_create",
             state=self._state,
@@ -966,6 +969,7 @@ class Application(Generic[ApplicationStateType]):
             partition_key=self._partition_key,
             parent_pointer=fork_parent_pointer,
             spawning_parent_pointer=spawning_parent_pointer,
+            tags=dict(self._tags),
         )
 
     # @telemetry.capture_function_usage # todo -- capture usage when we break this up into one that isn't called internally
@@ -2160,6 +2164,14 @@ class Application(Generic[ApplicationStateType]):
         return self._spawning_parent_pointer
 
     @property
+    def tags(self) -> Dict[str, str]:
+        """Gives the tags of the application, set with :py:meth:`ApplicationBuilder.with_tags`.
+
+        :return: A copy of the tags.
+        """
+        return dict(self._tags)
+
+    @property
     def graph(self) -> ApplicationGraph:
         """Application graph object -- if you want to inspect, visualize, etc..
         this is what you want.
@@ -2302,6 +2314,7 @@ class ApplicationBuilder(Generic[StateType]):
         self.typing_system = None
         self.parallel_executor_factory = None
         self.state_persister = None
+        self.tags: Dict[str, str] = {}
         self._is_async: bool = False
 
     def with_identifiers(
@@ -2322,6 +2335,31 @@ class ApplicationBuilder(Generic[StateType]):
             self.partition_key = partition_key
         if sequence_id is not None:
             self.sequence_id = sequence_id
+        return self
+
+    def with_tags(self, tags: Dict[str, str]) -> "ApplicationBuilder[StateType]":
+        """Tags the application, for example with ``{"env": "prod", "prompt": "v3"}``. The local
+        tracker stores the tags with the application, and the Burr UI and its MCP endpoint can
+        filter applications by them (see :ref:`tracking-tags`). Calling this more than once merges
+        the tags, and a later value for a key wins. These tag the whole application, unlike action
+        tags (``@action(..., tags=[...])``), which group actions within its graph.
+
+        :param tags: Tag names and values. Both are strings, and a name is not empty and has no ``:``
+            (the UI and MCP endpoint filter with ``name:value``).
+        :return: The application builder for future chaining.
+        """
+        for name, value in tags.items():
+            if not isinstance(name, str) or not isinstance(value, str):
+                raise ValueError(
+                    BASE_ERROR_MESSAGE
+                    + f"Tag names and values must be strings, got {name!r}: {value!r}."
+                )
+            if name == "" or ":" in name:
+                raise ValueError(
+                    BASE_ERROR_MESSAGE
+                    + f"Tag names must not be empty or contain ':', got {name!r}."
+                )
+        self.tags = {**self.tags, **tags}
         return self
 
     def with_typing(
@@ -2879,6 +2917,7 @@ class ApplicationBuilder(Generic[StateType]):
             parallel_executor_factory=self.parallel_executor_factory,
             state_persister=self.state_persister,
             state_initializer=self.state_initializer,
+            tags=self.tags,
         )
 
     def build(self, validate: bool = False) -> Application[StateType]:

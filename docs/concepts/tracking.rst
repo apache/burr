@@ -97,6 +97,38 @@ For example, to debug your Burr Application, you'd have some control flow like t
         .build()
     )
 
+.. _tracking-tags:
+
+Tagging applications
+^^^^^^^^^^^^^^^^^^^^
+
+Tag an application so you can find it later, for example by environment or prompt version:
+
+.. code-block:: python
+
+    app = (
+        ApplicationBuilder()
+        .with_graph(base_graph) # your graph
+        .with_entrypoint("SOME_ENTRYPOINT")
+        .with_tags({"env": "prod", "prompt": "v3"})
+        .with_tracker("local", project="support-bot")
+        .build()
+    )
+
+Tag names and values are strings, and a name has no ``:``. These tag the whole application, unlike
+:ref:`action tags <actions>` (``@action(..., tags=[...])``), which group actions within its graph.
+The tracker stores the tags with the application. The Burr UI shows them in the app list, and clicking one lists only the apps with that
+tag. The REST API (``?tag=env:prod``, repeatable) and the MCP endpoint's ``list_apps``
+(``tags={"env": "prod"}``) filter the same way: an app is listed if it has all the given tags.
+
+When you build an application again with the same ``app_id`` (for example, to resume it), the new
+tags are added to the stored ones, and a new value for a tag replaces the old one. Applications
+launched from inside a step (for example, by :ref:`parallelism <parallelism>`) don't inherit the
+tags.
+
+Only the local tracker and backend store tags for now. The S3 tracker ignores them, and the S3
+backend answers a tag filter with an error.
+
 ---------------
 Tracking Server
 ---------------
@@ -187,7 +219,8 @@ The tools read from the same backend as the UI:
      - What it returns
    * - ``inspect`` (default)
      - ``list_projects``, ``list_apps``
-     - Projects and apps (runs), most recently written first
+     - Projects and apps (runs), most recently written first. ``list_apps`` can filter by
+       :ref:`tags <tracking-tags>`.
    * -
      - ``get_app``
      - The graph and one line per step (the last 50 by default), no state
