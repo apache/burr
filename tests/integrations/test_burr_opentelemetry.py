@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import contextlib
 import contextvars
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -324,8 +325,11 @@ def test_burr_tracking_span_processor_uncaches_span_when_tracker_raises():
         _pre_run_step(otel_tracker, action)
         span = tracer.start_span("llm_call")
         span_ids.append(span.get_span_context().span_id)
-        with pytest.raises(RuntimeError, match="tracker failed"):
+        # opentelemetry-sdk >= 1.46 catches and logs processor exceptions in on_end; older
+        # versions let them propagate. Either way the span must be uncached.
+        with contextlib.suppress(RuntimeError):
             span.end()
+        assert burr_tracker.post_end_span.called
         burr_tracker.post_end_span.side_effect = None
         _post_run_step(otel_tracker, action)
 
