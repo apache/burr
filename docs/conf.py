@@ -89,7 +89,7 @@ html_theme_options = {
 
 nb_execution_mode = "off"
 
-exclude_patterns = ["README-internal.md"]
+exclude_patterns = ["_build", "Thumbs.db", ".DS_Store", "README-internal.md"]
 
 autodoc_typehints_format = "short"
 python_maximum_signature_line_length = 100
