@@ -466,7 +466,7 @@ export const _Graph = (props: {
               <span>
                 State field: <strong>{selectedStateField}</strong>
               </span>
-              <button type="button" className="underline" onClick={props.onClearStateField}>
+              <button type="button" className="nokey underline" onClick={props.onClearStateField}>
                 Clear
               </button>
             </div>

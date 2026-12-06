@@ -20,6 +20,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { useState } from 'react';
+import { useKeyPress } from 'reactflow';
 import { ActionModel } from '../../../api';
 import { ActionView } from './ActionView';
 import { selectedFieldForApplication, stateFieldAccessByAction } from './stateFieldHighlight';
@@ -104,4 +105,32 @@ test('both appearances of a read-write field reflect the same selection', () => 
   fields.forEach((field) => expect(field.getAttribute('aria-pressed')).toBe('true'));
   fireEvent.click(fields[0]);
   expect(onSelect).toHaveBeenCalledWith(undefined);
+});
+
+test('graph pan shortcuts leave Space available to state field buttons', () => {
+  const View = () => {
+    const panning = useKeyPress('Space');
+    return (
+      <>
+        <output aria-label="Graph panning">{String(panning)}</output>
+        <ActionView currentAction={actions[1]} onSelectStateField={vi.fn()} />
+      </>
+    );
+  };
+  render(<View />);
+  const space = { key: ' ', code: 'Space' };
+  const panning = screen.getByLabelText('Graph panning');
+
+  // Keep Space-to-pan working outside the field controls.
+  expect(fireEvent.keyDown(document.body, space)).toBe(false);
+  expect(panning.textContent).toBe('true');
+  fireEvent.keyUp(document.body, space);
+  expect(panning.textContent).toBe('false');
+
+  screen.getAllByRole('button').forEach((button) => {
+    button.focus();
+    expect(fireEvent.keyDown(button, space)).toBe(true);
+    expect(panning.textContent).toBe('false');
+    fireEvent.keyUp(button, space);
+  });
 });
