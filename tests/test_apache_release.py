@@ -311,3 +311,70 @@ def test_wheel_exclusions_survive_cross_device_temp_dir(monkeypatch, tmp_path):
 
     release._cleanup_wheel_contents(was_symlink, symlink_target, removed)
     assert excluded.read_text() == "*.tfstate\n"
+
+
+def test_verify_artifact_checksum_rejects_malformed_file_without_exception(tmp_path, capsys):
+    """Regression: malformed checksum files are failed checks, not exceptions."""
+    artifact = tmp_path / "sample.bin"
+    artifact.write_bytes(b"artifact payload")
+    checksum = tmp_path / "sample.bin.sha512"
+
+    for content in ("", "   \n\t\n", b"\xff\xfe1234"):
+        if isinstance(content, bytes):
+            checksum.write_bytes(content)
+        else:
+            checksum.write_text(content, encoding="utf-8")
+        assert release._verify_artifact_checksum(str(artifact), str(checksum)) is False
+
+    assert "Checksum file is empty or malformed" in capsys.readouterr().out
+
+
+def test_verify_artifact_checksum_reports_read_failure_without_exception(
+    tmp_path, capsys, monkeypatch
+):
+    """Regression: a deterministic OSError while reading .sha512 returns False."""
+    artifact = tmp_path / "sample.bin"
+    artifact.write_bytes(b"artifact payload")
+    checksum = tmp_path / "sample.bin.sha512"
+    checksum.write_text("0" * 128, encoding="utf-8")
+
+    real_open = open
+
+    def failing_open(path, *args, **kwargs):
+        if str(path) == str(checksum):
+            raise OSError("deterministic read failure")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", failing_open)
+    assert release._verify_artifact_checksum(str(artifact), str(checksum)) is False
+    assert "deterministic read failure" in capsys.readouterr().out
+
+
+def test_verify_artifact_checksum_still_accepts_existing_formats_with_real_hashes(tmp_path):
+    """Compatibility: all currently accepted digest layouts still PASS with real hashes."""
+    payload = b"artifact payload"
+    artifact = tmp_path / "sample.bin"
+    artifact.write_bytes(payload)
+    checksum = tmp_path / "sample.bin.sha512"
+    digest = hashlib.sha512(payload).hexdigest()
+
+    for content in (
+        digest,
+        f"{digest}  sample.bin\n",
+        f"{digest} sample.bin\n",
+        f"  {digest}  \n",
+        f"{digest}\n",
+    ):
+        checksum.write_text(content, encoding="utf-8")
+        assert release._verify_artifact_checksum(str(artifact), str(checksum)) is True
+
+
+def test_verify_artifact_checksum_reports_mismatch_with_real_hash(tmp_path, capsys):
+    """Compatibility: a well-formed but non-matching digest remains a failed check."""
+    artifact = tmp_path / "sample.bin"
+    artifact.write_bytes(b"artifact payload")
+    checksum = tmp_path / "sample.bin.sha512"
+    checksum.write_text(f"{'0' * 128}  sample.bin\n", encoding="utf-8")
+
+    assert release._verify_artifact_checksum(str(artifact), str(checksum)) is False
+    assert "checksum mismatch" in capsys.readouterr().out
