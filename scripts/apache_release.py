@@ -587,8 +587,15 @@ def _verify_artifact_checksum(artifact_path: str, checksum_path: str) -> bool:
         return False
 
     # Read expected checksum
-    with open(checksum_path, "r", encoding="utf-8") as f:
-        expected_checksum = f.read().strip().split()[0]
+    try:
+        with open(checksum_path, "r", encoding="utf-8") as f:
+            checksum_fields = f.read().split()
+    except UnicodeDecodeError:
+        checksum_fields = []
+    if not checksum_fields:
+        print(f"    ✗ Checksum file is empty or malformed: {checksum_path}")
+        return False
+    expected_checksum = checksum_fields[0]
 
     # Calculate actual checksum
     sha512_hash = hashlib.sha512()

@@ -288,6 +288,16 @@ def test_cmd_verify_skip_signing_succeeds_without_asc_files(tmp_path):
     assert release.cmd_verify(args) is True
 
 
+@pytest.mark.parametrize("checksum_bytes", [b"", b"   \n", b"\xff\xfe\x00"])
+def test_verify_artifact_checksum_rejects_malformed_checksum_file(tmp_path, checksum_bytes):
+    artifact_path = tmp_path / "apache-burr-0.42.0-incubating-src.tar.gz"
+    artifact_path.write_bytes(b"fake artifact content")
+    checksum_path = tmp_path / f"{artifact_path.name}.sha512"
+    checksum_path.write_bytes(checksum_bytes)
+
+    assert release._verify_artifact_checksum(str(artifact_path), str(checksum_path)) is False
+
+
 def test_wheel_exclusions_survive_cross_device_temp_dir(monkeypatch, tmp_path):
     """Excluded files must move to and from a temp dir on another filesystem."""
     import errno

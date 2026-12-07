@@ -448,3 +448,38 @@ def test_verify_licenses_runs_rat_on_wheel_in_addition_to_tarball(tmp_path, monk
     assert result is True
     assert str(tar_path) in rat_targets
     assert str(wheel_path) in rat_targets
+
+
+def test_verify_signatures_reports_malformed_checksum_files_as_failures(monkeypatch):
+    """An empty or undecodable .sha512 file fails its check instead of aborting verification."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        artifacts_dir = Path(temp_dir) / "dist"
+        artifacts_dir.mkdir()
+
+        src_name = "apache-burr-0.43.0-incubating-src.tar.gz"
+        wheel_name = "apache_burr-0.43.0-py3-none-any.whl"
+        _write_tar_gz(artifacts_dir / src_name, "apache-burr-0.43.0-incubating-src", {"a": b"a"})
+        _write_wheel(artifacts_dir / wheel_name, {"apache_burr/__init__.py": b""})
+        (artifacts_dir / f"{src_name}.sha512").write_text("  \n", encoding="utf-8")
+        (artifacts_dir / f"{wheel_name}.sha512").write_bytes(b"\xff\xfe\x00")
+
+        # The fixtures are tiny and unsigned; only the checksum handling is under test.
+        monkeypatch.setattr(verify, "_verify_artifact_exists", lambda *args: True)
+        monkeypatch.setattr(verify, "_verify_artifact_signature", lambda *args: True)
+
+        summary = verify.VerificationSummary()
+        assert verify.verify_signatures(str(artifacts_dir), summary) is False
+
+        checksum_results = {
+            result.name: result for result in summary.results if result.name.startswith("SHA512")
+        }
+        assert set(checksum_results) == {
+            f"SHA512 checksum: {src_name}",
+            f"SHA512 checksum: {wheel_name}",
+        }
+        for result in checksum_results.values():
+            assert result.status == verify.FAIL
+            assert result.details == "malformed .sha512"
+        # The archive checks after the checksum still ran.
+        assert any(result.name == f"Readable tar.gz: {src_name}" for result in summary.results)
+        assert summary.ok is False

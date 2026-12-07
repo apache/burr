@@ -311,8 +311,18 @@ def _verify_artifact_checksum(
         summary.fail(check_name, "missing .sha512")
         return False
 
-    with open(checksum_path, "r", encoding="utf-8") as handle:
-        expected_checksum = handle.read().strip().split()[0]
+    try:
+        with open(checksum_path, "r", encoding="utf-8") as handle:
+            checksum_fields = handle.read().split()
+    except UnicodeDecodeError:
+        checksum_fields = []
+    if not checksum_fields:
+        # An empty or undecodable checksum file is a failed check, not a crash, so the
+        # remaining checks still run and the summary is still printed.
+        print("    ✗ Checksum file is empty or malformed")
+        summary.fail(check_name, "malformed .sha512")
+        return False
+    expected_checksum = checksum_fields[0]
 
     actual_checksum = _sha512_for_file(artifact_path)
     if actual_checksum == expected_checksum:
