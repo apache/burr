@@ -22,8 +22,7 @@ import importlib
 import inspect
 import logging
 from functools import cached_property
-from typing import (Any, Callable, Dict, Generic, Iterator, Mapping, Optional,
-                    TypeVar, Union)
+from typing import Any, Callable, Dict, Generic, Iterator, Mapping, Optional, TypeVar, Union
 
 from burr.core import serde
 from burr.core.typing import DictBasedTypingSystem, TypingSystem
