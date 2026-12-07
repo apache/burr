@@ -48,6 +48,7 @@ import { classNames } from '../../../utils/tailwind';
 import { DateTimeDisplay } from '../../common/dates';
 import { Drawer } from '../../common/drawer';
 import { useLocationParams } from '../../../utils';
+import { partitionIdentityTag, partitionQueryArgs } from '../../../partitionIdentity';
 
 export const InlineAppView = (props: {
   projectId: string;
@@ -572,16 +573,26 @@ export const AnnotationsTable = (props: {
     actionName: currentlyEditingAnnotation?.step_name || '',
     spanId: currentlyEditingAnnotation?.span_id || null
   };
+  const editorAppID = currentlyEditingAnnotation?.app_id;
+  const editorPartitionKey = currentlyEditingAnnotation?.partition_key ?? null;
+  const editorQueryArgs = partitionQueryArgs(editorPartitionKey);
   const { data: appData } = useQuery(
-    ['steps', currentlyEditingAnnotation?.app_id],
+    [
+      'steps',
+      'partition-query',
+      props.projectId,
+      editorAppID,
+      partitionIdentityTag(editorPartitionKey)
+    ],
     () =>
-      DefaultService.getApplicationLogsApiV0ProjectIdAppIdPartitionKeyAppsGet(
+      DefaultService.getApplicationLogsByPartitionQuery(
         props.projectId,
-        currentlyEditingAnnotation?.app_id as string,
-        currentlyEditingAnnotation?.partition_key as string
+        editorAppID as string,
+        editorQueryArgs.partitionKey,
+        editorQueryArgs.nonePartition
       ),
     {
-      enabled: currentlyEditingAnnotation !== null
+      enabled: currentlyEditingAnnotation !== null && editorAppID !== undefined
     }
   );
   // Either we're editing one that exists, or we're creating a new one...

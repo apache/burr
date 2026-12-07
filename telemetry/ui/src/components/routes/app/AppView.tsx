@@ -19,7 +19,11 @@
 
 import { Navigate } from 'react-router';
 import { useParams } from 'react-router-dom';
-import { decodeLegacyPartitionSegment, partitionQueryArgs } from '../../../partitionIdentity';
+import {
+  applicationIdentityKey,
+  decodeLegacyPartitionSegment,
+  partitionQueryArgs
+} from '../../../partitionIdentity';
 import {
   AnnotationCreate,
   AnnotationOut,
@@ -205,6 +209,15 @@ export const AppView = (props: {
     currentSequenceLocation?.partitionKey !== undefined
       ? currentSequenceLocation?.partitionKey
       : props.partitionKey;
+  // The focused application can be the same app id in a different partition.
+  // Compare the full identity, otherwise the focused queries are disabled and
+  // the primary partition's steps/annotations are shown instead.
+  const mainIdentity = applicationIdentityKey(appID, partitionKey ?? null);
+  const focusedIdentity = applicationIdentityKey(
+    currentFocusAppID,
+    currentFocusPartitionKey ?? null
+  );
+  const focusIsDifferentApplication = focusedIdentity !== mainIdentity;
   const _setCurrentSequenceLocation = (location: SequenceLocation | undefined) => {
     const newSearchParams = new URLSearchParams(searchParams); // Clone the searchParams
     if (location !== undefined) {
@@ -278,7 +291,7 @@ export const AppView = (props: {
     })
   );
   const { data, error } = useQuery(
-    ['steps', appID, partitionKey],
+    ['steps', projectId, appID, partitionKey],
     () => {
       const args = partitionQueryArgs(props.partitionKey);
       return DefaultService.getApplicationLogsByPartitionQuery(
@@ -295,7 +308,7 @@ export const AppView = (props: {
   );
 
   const { data: currentFocusStepsData } = useQuery(
-    ['steps', currentFocusAppID, currentFocusPartitionKey],
+    ['steps', projectId, currentFocusAppID, currentFocusPartitionKey],
     () => {
       const args = partitionQueryArgs(currentFocusPartitionKey);
       return DefaultService.getApplicationLogsByPartitionQuery(
@@ -307,12 +320,12 @@ export const AppView = (props: {
     },
     {
       refetchInterval: autoRefresh ? REFRESH_INTERVAL : false,
-      enabled: currentFocusAppID !== appID && currentFocusAppID !== undefined
+      enabled: focusIsDifferentApplication && currentFocusAppID !== undefined
     }
   );
   // TODO -- use a skiptoken to bypass annotation loading if we don't need them
   const { data: annotationsData, refetch: refetchAnnotationsData } = useQuery(
-    ['annotations', appID, partitionKey],
+    ['annotations', projectId, appID, partitionKey],
     () => {
       const args = partitionQueryArgs(partitionKey);
       return DefaultService.getAnnotationsByPartitionQuery(
@@ -330,7 +343,7 @@ export const AppView = (props: {
   );
 
   const { data: currentFocusAnnotationsData } = useQuery(
-    ['annotations', currentFocusAppID, currentFocusPartitionKey],
+    ['annotations', projectId, currentFocusAppID, currentFocusPartitionKey],
     () => {
       const args = partitionQueryArgs(currentFocusPartitionKey);
       return DefaultService.getAnnotationsByPartitionQuery(
@@ -346,7 +359,7 @@ export const AppView = (props: {
         shouldQuery &&
         props.allowAnnotations &&
         backendSpec?.supports_annotations &&
-        currentFocusAppID !== appID &&
+        focusIsDifferentApplication &&
         currentFocusAppID !== undefined
     }
   );
