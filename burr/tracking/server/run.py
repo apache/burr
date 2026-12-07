@@ -62,7 +62,6 @@ try:
     streaming_chatbot = importlib.import_module("burr.examples.streaming-fastapi.server")
     deep_researcher = importlib.import_module("burr.examples.deep-researcher.server")
     counter = importlib.import_module("burr.examples.hello-world-counter.server")
-
 except ImportError as e:
     raise e
     # require_plugin(
@@ -79,7 +78,6 @@ except ImportError as e:
     #     ],
     #     "tracking",
     # )
-
 SERVE_STATIC = os.getenv("BURR_SERVE_STATIC", "true").lower() == "true"
 
 SENTINEL_PARTITION_KEY = "__none__"
@@ -180,7 +178,6 @@ if app_spec.indexing:
             wait_first=True,
             logger=logger,
         )(sync_index)
-
 if app_spec.snapshotting:
     save_snapshot = repeat_every(
         seconds=backend.snapshot_interval_milliseconds() / 1000,
@@ -255,7 +252,6 @@ def create_burr_ui_app(serve_static: bool = SERVE_STATIC) -> FastAPI:
                 total=total_count,
                 has_another_page=total_count > offset + limit,
             )
-
         # The backend represents partition_key=None as "no filter", so filter explicitly.
         matching = []
         page_offset = 0
@@ -440,12 +436,12 @@ def create_burr_ui_app(serve_static: bool = SERVE_STATIC) -> FastAPI:
         if not spec.supports_annotations:
             return []
         effective = None if none_partition else partition_key
-        annotations = await backend.get_annotations(
-            project_id, effective, app_id, step_sequence_id
-        )
+        annotations = await backend.get_annotations(project_id, effective, app_id, step_sequence_id)
         if none_partition:
             return [annotation for annotation in annotations if annotation.partition_key is None]
-        return [annotation for annotation in annotations if annotation.partition_key == partition_key]
+        return [
+            annotation for annotation in annotations if annotation.partition_key == partition_key
+        ]
 
     @ui_app.get("/api/v0/{project_id}/annotations", response_model=Sequence[AnnotationOut])
     async def get_annotations(
@@ -468,7 +464,6 @@ def create_burr_ui_app(serve_static: bool = SERVE_STATIC) -> FastAPI:
         if not backend_spec.supports_annotations:
             # makes it easier to wire through to the FE
             return []
-
         # Logic to retrieve the annotations
         annotations = await backend.get_annotations(
             project_id, partition_key, app_id, step_sequence_id
