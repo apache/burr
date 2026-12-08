@@ -5105,16 +5105,34 @@ def test_application__process_control_flow_params():
 
 
 @pytest.mark.parametrize("status", ["completed", "failed"])
-def test_initialize_from_rejects_unknown_saved_action(status):
+@pytest.mark.parametrize("use_graph", [False, True])
+def test_initialize_from_rejects_unknown_saved_action(status, use_graph):
     @action(reads=[], writes=[])
     def current_action(state: State) -> State:
         return state
 
+    @action(reads=[], writes=[])
+    def alternate_action(state: State) -> State:
+        return state
+
     persister = InMemoryPersister()
     persister.save("my-partition", "my-app", 3, "old_action", State(), status)
+    if use_graph:
+        graph = (
+            GraphBuilder()
+            .with_actions(current_action, alternate_action)
+            .with_transitions(("current_action", "alternate_action"))
+            .build()
+        )
+        builder = ApplicationBuilder().with_graph(graph)
+    else:
+        builder = (
+            ApplicationBuilder()
+            .with_actions(current_action, alternate_action)
+            .with_transitions(("current_action", "alternate_action"))
+        )
     builder = (
-        ApplicationBuilder()
-        .with_actions(current_action)
+        builder
         .initialize_from(
             initializer=persister,
             resume_at_next_action=True,
@@ -5127,7 +5145,13 @@ def test_initialize_from_rejects_unknown_saved_action(status):
     with pytest.raises(ValueError, match="Cannot resume from saved action 'old_action'") as exc:
         builder.build()
 
-    for detail in ("my-partition", "my-app", "sequence_id=3", "current_action"):
+    for detail in (
+        "my-partition",
+        "my-app",
+        "sequence_id=3",
+        "alternate_action",
+        "current_action",
+    ):
         assert detail in str(exc.value)
 
 
