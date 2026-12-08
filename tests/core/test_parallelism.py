@@ -1063,6 +1063,8 @@ def test_task_level_API_streaming_sync():
 
 
 async def test_task_level_API_streaming_async():
+    persister = DummyPersister()
+
     class StreamingTaskBasedActionAsync(TaskBasedParallelAction):
         async def tasks(
             self, state: State, context: ApplicationContext, inputs: Dict[str, Any]
@@ -1073,6 +1075,8 @@ async def test_task_level_API_streaming_async():
                     inputs={},
                     state=state.update(input_number=input_number, number_to_add=10),
                     application_id=f"streaming_async_{i}",
+                    state_persister=persister,
+                    state_initializer=persister,
                 )
 
         async def reduce(self, state: State, states: AsyncGenerator[State, None]) -> State:
@@ -1116,6 +1120,176 @@ async def test_task_level_API_streaming_async():
     result, state = await streaming_result.get()
     assert result == {}
     assert state["output_numbers_in_state"] == [1111, 1212]
+
+
+async def test_task_level_API_streaming_async_cancels_workers_on_early_exit():
+    started = set()
+    all_started = asyncio.Event()
+    cancelled = set()
+
+    class PendingTask:
+        def __init__(self, task_key: str):
+            self.application_id = task_key
+
+        async def astream(self, *args, **kwargs):
+            started.add(self.application_id)
+            if len(started) == 2:
+                all_started.set()
+            await asyncio.sleep(0)
+            try:
+                yield StreamItem(
+                    result={"task": self.application_id},
+                    state_update=None,
+                    action=streaming_final_result_async,
+                    task_key=self.application_id,
+                    application_id=self.application_id,
+                )
+                await asyncio.Event().wait()
+            finally:
+                cancelled.add(self.application_id)
+
+    class StreamingTaskBasedActionAsync(TaskBasedParallelAction):
+        async def tasks(self, state, context, inputs):
+            yield PendingTask("0")
+            yield PendingTask("1")
+
+        async def reduce(self, state, states):
+            return state
+
+        @property
+        def writes(self):
+            return []
+
+        @property
+        def reads(self):
+            return []
+
+        def is_async(self):
+            return True
+
+    context = ApplicationContext(
+        app_id="parent",
+        partition_key="partition",
+        sequence_id=0,
+        tracker=None,
+        state_persister=None,
+        state_initializer=None,
+        parallel_executor_factory=lambda: concurrent.futures.ThreadPoolExecutor(),
+        action_name="parallel",
+    )
+    generator = StreamingTaskBasedActionAsync()._astream_run_and_update(State(), __context=context)
+
+    await anext(generator)
+    await asyncio.wait_for(all_started.wait(), timeout=1)
+    await generator.aclose()
+
+    assert cancelled == {"0", "1"}
+
+
+async def test_task_level_API_streaming_async_cancels_workers_on_failure():
+    started = set()
+    all_started = asyncio.Event()
+    cancelled = set()
+    failure = RuntimeError("worker failed")
+
+    class FailingTask:
+        application_id = "failing"
+
+        async def astream(self, *args, **kwargs):
+            started.add(self.application_id)
+            if len(started) == 2:
+                all_started.set()
+            await all_started.wait()
+            raise failure
+            yield
+
+    class PendingTask:
+        application_id = "pending"
+
+        async def astream(self, *args, **kwargs):
+            started.add(self.application_id)
+            if len(started) == 2:
+                all_started.set()
+            await all_started.wait()
+            try:
+                await asyncio.Event().wait()
+                yield
+            finally:
+                cancelled.add(self.application_id)
+
+    class StreamingTaskBasedActionAsync(TaskBasedParallelAction):
+        async def tasks(self, state, context, inputs):
+            yield FailingTask()
+            yield PendingTask()
+
+        async def reduce(self, state, states):
+            return state
+
+        @property
+        def writes(self):
+            return []
+
+        @property
+        def reads(self):
+            return []
+
+        def is_async(self):
+            return True
+
+    context = ApplicationContext(
+        app_id="parent",
+        partition_key="partition",
+        sequence_id=0,
+        tracker=None,
+        state_persister=None,
+        state_initializer=None,
+        parallel_executor_factory=lambda: concurrent.futures.ThreadPoolExecutor(),
+        action_name="parallel",
+    )
+    generator = StreamingTaskBasedActionAsync()._astream_run_and_update(State(), __context=context)
+
+    with pytest.raises(RuntimeError, match="worker failed"):
+        await anext(generator)
+
+    assert cancelled == {"pending"}
+
+
+async def test_task_level_API_streaming_async_handles_empty_tasks():
+    class EmptyTaskBasedAction(TaskBasedParallelAction):
+        async def tasks(self, state, context, inputs):
+            if False:
+                yield None
+
+        async def reduce(self, state, states):
+            assert [item async for item in states] == []
+            return state.update(completed=True)
+
+        @property
+        def writes(self):
+            return ["completed"]
+
+        @property
+        def reads(self):
+            return []
+
+        def is_async(self):
+            return True
+
+    context = ApplicationContext(
+        app_id="parent",
+        partition_key="partition",
+        sequence_id=0,
+        tracker=None,
+        state_persister=None,
+        state_initializer=None,
+        parallel_executor_factory=lambda: concurrent.futures.ThreadPoolExecutor(),
+        action_name="parallel",
+    )
+    generator = EmptyTaskBasedAction()._astream_run_and_update(State(), __context=context)
+
+    items = [item async for item in generator]
+
+    assert items == [({}, State({"completed": True}))]
 
 
 def test_task_level_API_streaming_can_disable_token_events():

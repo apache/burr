@@ -217,7 +217,16 @@ class SubGraphTask:
         intermediate_nodes: bool,
     ) -> AsyncGenerator["StreamItem", None]:
         """Streams results from the sub-application using Application.astream_iterate."""
-        app = await self._create_app_builder(parent_context).abuild()
+        if (self.state_initializer is not None and not self.state_initializer.is_async()) or (
+            self.state_persister is not None and not self.state_persister.is_async()
+        ):
+            logger.warning(
+                "You are using sync persisters for an async application which is not optimal. "
+                "Consider switching to an async persister implementation."
+            )
+            app = self._create_app_builder(parent_context).build()
+        else:
+            app = await self._create_app_builder(parent_context).abuild()
         filtered_inputs = {
             key: value for key, value in self.inputs.items() if not key.startswith("__")
         }
@@ -478,7 +487,9 @@ class TaskBasedParallelAction(SingleStepStreamingAction):
         state_without_internals = state.wipe(
             delete=[item for item in state.keys() if item.startswith("__")]
         )
-        all_tasks = await async_utils.arealize(self.tasks(state_without_internals, context, run_kwargs))
+        all_tasks = await async_utils.arealize(
+            self.tasks(state_without_internals, context, run_kwargs)
+        )
         emitted_results: asyncio.Queue[StreamItem] = asyncio.Queue()
 
         async def execute_task(task_index: int, task: SubGraphTask) -> Tuple[int, State]:
@@ -502,33 +513,59 @@ class TaskBasedParallelAction(SingleStepStreamingAction):
 
         workers = [asyncio.create_task(execute_task(i, task)) for i, task in enumerate(all_tasks)]
         final_states: Dict[int, State] = {}
-        while workers:
-            try:
-                item = await asyncio.wait_for(emitted_results.get(), timeout=0.01)
-                yield item, None
-                continue
-            except asyncio.TimeoutError:
-                pass
-            pending_workers = []
+        primary_exception: Optional[BaseException] = None
+
+        try:
+            while workers:
+                try:
+                    item = await asyncio.wait_for(emitted_results.get(), timeout=0.01)
+                    yield item, None
+                    continue
+                except asyncio.TimeoutError:
+                    pass
+                pending_workers = []
+                for worker in workers:
+                    if worker.done():
+                        task_index, final_state = await worker
+                        final_states[task_index] = final_state
+                    else:
+                        pending_workers.append(worker)
+                workers = pending_workers
+            while not emitted_results.empty():
+                yield await emitted_results.get(), None
+
+            async def state_generator() -> AsyncGenerator[State, None]:
+                for task_index in range(len(all_tasks)):
+                    yield final_states[task_index]
+
+            final_state = await self.reduce(state_without_internals, state_generator())
+            final_state = final_state.update(
+                **{key: value for key, value in state.get_all().items() if key.startswith("__")}
+            )
+            yield {}, final_state
+        except BaseException as exc:
+            primary_exception = exc
+            raise
+        finally:
             for worker in workers:
-                if worker.done():
-                    task_index, final_state = await worker
-                    final_states[task_index] = final_state
-                else:
-                    pending_workers.append(worker)
-            workers = pending_workers
-        while not emitted_results.empty():
-            yield await emitted_results.get(), None
-
-        async def state_generator() -> AsyncGenerator[State, None]:
-            for task_index in range(len(all_tasks)):
-                yield final_states[task_index]
-
-        final_state = await self.reduce(state_without_internals, state_generator())
-        final_state = final_state.update(
-            **{key: value for key, value in state.get_all().items() if key.startswith("__")}
-        )
-        yield {}, final_state
+                if not worker.done():
+                    worker.cancel()
+            worker_results = await asyncio.gather(*workers, return_exceptions=True)
+            for worker_result in worker_results:
+                if (
+                    isinstance(worker_result, BaseException)
+                    and not isinstance(worker_result, asyncio.CancelledError)
+                    and worker_result is not primary_exception
+                ):
+                    logger.warning(
+                        "Parallel streaming worker cleanup failed: %s",
+                        worker_result,
+                        exc_info=(
+                            type(worker_result),
+                            worker_result,
+                            worker_result.__traceback__,
+                        ),
+                    )
 
     def is_async(self) -> bool:
         """This says whether or not the action is async. Note you have to override this if you have async tasks
