@@ -19,6 +19,7 @@ import asyncio
 import concurrent.futures
 import dataclasses
 import datetime
+import threading
 import time
 from random import random
 from typing import Any, AsyncGenerator, Callable, Dict, Generator, List, Literal, Optional, Union
@@ -1060,6 +1061,56 @@ def test_task_level_API_streaming_sync():
     result, state = streaming_result.get()
     assert result == {}
     assert state["output_numbers_in_state"] == [1111, 1212]
+
+
+def test_task_level_API_streaming_sync_closes_workers_on_early_exit():
+    closed = threading.Event()
+
+    class EndlessTask:
+        def stream(self, *args, **kwargs):
+            try:
+                while True:
+                    yield StreamItem(
+                        result={"token": "value"},
+                        state_update=None,
+                        action=streaming_final_result,
+                        task_key="0",
+                        application_id="endless",
+                    )
+            finally:
+                closed.set()
+
+    class StreamingTaskBasedAction(TaskBasedParallelAction):
+        def tasks(self, state, context, inputs):
+            yield EndlessTask()
+
+        def reduce(self, state, states):
+            return state
+
+        @property
+        def writes(self):
+            return []
+
+        @property
+        def reads(self):
+            return []
+
+    context = ApplicationContext(
+        app_id="parent",
+        partition_key="partition",
+        sequence_id=0,
+        tracker=None,
+        state_persister=None,
+        state_initializer=None,
+        parallel_executor_factory=lambda: concurrent.futures.ThreadPoolExecutor(max_workers=1),
+        action_name="parallel",
+    )
+    generator = StreamingTaskBasedAction()._stream_run_and_update(State(), __context=context)
+
+    next(generator)
+    generator.close()
+
+    assert closed.wait(timeout=1)
 
 
 async def test_task_level_API_streaming_async():

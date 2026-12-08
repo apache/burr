@@ -22,6 +22,7 @@ import hashlib
 import inspect
 import logging
 import queue
+import threading
 from typing import (
     Any,
     AsyncGenerator,
@@ -45,6 +46,9 @@ from burr.core.graph import GraphBuilder
 from burr.core.persistence import BaseStateLoader, BaseStateSaver
 from burr.lifecycle import LifecycleAdapter
 from burr.tracking.base import TrackingClient
+
+
+_STREAM_QUEUE_MAXSIZE = 128
 
 SubgraphType = Union[Action, Callable, "RunnableGraph"]
 logger = logging.getLogger(__name__)
@@ -421,52 +425,80 @@ class TaskBasedParallelAction(SingleStepStreamingAction):
             delete=[item for item in state.keys() if item.startswith("__")]
         )
         tasks = list(self.tasks(state_without_internals, context, run_kwargs))
-        emitted_results: "queue.Queue[StreamItem]" = queue.Queue()
+        emitted_results: "queue.Queue[tuple[str, Any]]" = queue.Queue(maxsize=_STREAM_QUEUE_MAXSIZE)
+        stop_event = threading.Event()
+
+        def emit(event: tuple[str, Any]) -> bool:
+            while not stop_event.is_set():
+                try:
+                    emitted_results.put(event, timeout=0.05)
+                    return True
+                except queue.Full:
+                    continue
+            return False
 
         def execute_task(task_index: int, task: SubGraphTask) -> Tuple[int, State]:
             task_key = str(task_index)
             final_state = None
-            for item in task.stream(
-                context,
-                task_key=task_key,
-                intermediate_stream_outputs=self._intermediate_stream_outputs,
-                intermediate_nodes=self._intermediate_nodes,
-            ):
-                if item.state_update is not None:
-                    final_state = item.state_update
-                emitted_results.put(item)
-            if final_state is None:
-                raise ValueError(
-                    "Parallel streaming task did not emit a final state update. "
-                    "Ensure the subgraph halts on a concrete node."
+            stream = None
+            try:
+                stream = task.stream(
+                    context,
+                    task_key=task_key,
+                    intermediate_stream_outputs=self._intermediate_stream_outputs,
+                    intermediate_nodes=self._intermediate_nodes,
                 )
+                for item in stream:
+                    if item.state_update is not None:
+                        final_state = item.state_update
+                    if not emit(("item", item)):
+                        return task_index, final_state
+                if final_state is None:
+                    raise ValueError(
+                        "Parallel streaming task did not emit a final state update. "
+                        "Ensure the subgraph halts on a concrete node."
+                    )
+            except BaseException as exception:
+                emit(("done", (task_index, None, exception)))
+                return task_index, final_state
+            finally:
+                if stream is not None:
+                    stream.close()
+            emit(("done", (task_index, final_state, None)))
             return task_index, final_state
 
         final_states: Dict[int, State] = {}
-        with context.parallel_executor_factory() as executor:
+        executor_context = context.parallel_executor_factory()
+        executor = executor_context.__enter__()
+        futures = []
+        try:
             if not hasattr(executor, "submit"):
                 raise TypeError("Parallel streaming requires an executor that supports submit().")
             futures = [
                 executor.submit(execute_task, task_index, task)
                 for task_index, task in enumerate(tasks)
             ]
-            while futures:
-                try:
-                    item = emitted_results.get(timeout=0.01)
-                    yield item, None
+            completed_tasks = 0
+            while completed_tasks < len(tasks):
+                event_type, event = emitted_results.get()
+                if event_type == "item":
+                    yield event, None
                     continue
-                except queue.Empty:
-                    pass
-                still_running = []
-                for future in futures:
-                    if future.done():
-                        task_index, final_state = future.result()
-                        final_states[task_index] = final_state
-                    else:
-                        still_running.append(future)
-                futures = still_running
-            while not emitted_results.empty():
-                yield emitted_results.get(), None
+                task_index, final_state, exception = event
+                if exception is not None:
+                    raise exception
+                final_states[task_index] = final_state
+                completed_tasks += 1
+        except BaseException:
+            stop_event.set()
+            for future in futures:
+                future.cancel()
+            raise
+        finally:
+            stop_event.set()
+            for future in futures:
+                future.cancel()
+            executor_context.__exit__(None, None, None)
 
         def state_generator() -> Generator[State, None, None]:
             for task_index in range(len(tasks)):
@@ -490,25 +522,34 @@ class TaskBasedParallelAction(SingleStepStreamingAction):
         all_tasks = await async_utils.arealize(
             self.tasks(state_without_internals, context, run_kwargs)
         )
-        emitted_results: asyncio.Queue[StreamItem] = asyncio.Queue()
+        emitted_results: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(
+            maxsize=_STREAM_QUEUE_MAXSIZE
+        )
 
         async def execute_task(task_index: int, task: SubGraphTask) -> Tuple[int, State]:
             task_key = str(task_index)
             final_state = None
-            async for item in task.astream(
-                context,
-                task_key=task_key,
-                intermediate_stream_outputs=self._intermediate_stream_outputs,
-                intermediate_nodes=self._intermediate_nodes,
-            ):
-                if item.state_update is not None:
-                    final_state = item.state_update
-                await emitted_results.put(item)
-            if final_state is None:
-                raise ValueError(
-                    "Parallel streaming task did not emit a final state update. "
-                    "Ensure the subgraph halts on a concrete node."
-                )
+            try:
+                async for item in task.astream(
+                    context,
+                    task_key=task_key,
+                    intermediate_stream_outputs=self._intermediate_stream_outputs,
+                    intermediate_nodes=self._intermediate_nodes,
+                ):
+                    if item.state_update is not None:
+                        final_state = item.state_update
+                    await emitted_results.put(("item", item))
+                if final_state is None:
+                    raise ValueError(
+                        "Parallel streaming task did not emit a final state update. "
+                        "Ensure the subgraph halts on a concrete node."
+                    )
+            except asyncio.CancelledError:
+                raise
+            except BaseException as exception:
+                await emitted_results.put(("done", (task_index, None, exception)))
+                return task_index, final_state
+            await emitted_results.put(("done", (task_index, final_state, None)))
             return task_index, final_state
 
         workers = [asyncio.create_task(execute_task(i, task)) for i, task in enumerate(all_tasks)]
@@ -516,23 +557,17 @@ class TaskBasedParallelAction(SingleStepStreamingAction):
         primary_exception: Optional[BaseException] = None
 
         try:
-            while workers:
-                try:
-                    item = await asyncio.wait_for(emitted_results.get(), timeout=0.01)
-                    yield item, None
+            completed_tasks = 0
+            while completed_tasks < len(all_tasks):
+                event_type, event = await emitted_results.get()
+                if event_type == "item":
+                    yield event, None
                     continue
-                except asyncio.TimeoutError:
-                    pass
-                pending_workers = []
-                for worker in workers:
-                    if worker.done():
-                        task_index, final_state = await worker
-                        final_states[task_index] = final_state
-                    else:
-                        pending_workers.append(worker)
-                workers = pending_workers
-            while not emitted_results.empty():
-                yield await emitted_results.get(), None
+                task_index, final_state, exception = event
+                if exception is not None:
+                    raise exception
+                final_states[task_index] = final_state
+                completed_tasks += 1
 
             async def state_generator() -> AsyncGenerator[State, None]:
                 for task_index in range(len(all_tasks)):
