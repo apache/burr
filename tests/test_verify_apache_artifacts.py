@@ -23,6 +23,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 from typing import Optional
+from types import SimpleNamespace
 
 
 def _load_verify_module():
@@ -167,6 +168,38 @@ def test_verify_reproducible_build_compares_rebuilt_outputs(monkeypatch):
             and result.status == verify.PASS
             for result in summary.results
         )
+
+
+def test_reproducible_build_stages_sdist_license_before_flit(monkeypatch):
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_root = Path(temp_dir)
+        source_artifact = temp_root / "apache-burr-0.41.0-incubating-src.tar.gz"
+        source_artifact.write_bytes(b"source")
+        project_root = temp_root / "project"
+        project_root.mkdir()
+        (project_root / "LICENSE-sdist").write_bytes(b"sdist license")
+
+        def _fake_run(*args, **kwargs):
+            assert (project_root / "LICENSE").read_bytes() == b"sdist license"
+            dist_dir = project_root / "dist"
+            dist_dir.mkdir()
+            (dist_dir / "apache_burr-0.41.0.tar.gz").write_bytes(b"rebuilt sdist")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(
+            verify,
+            "_extract_project_root_and_epoch",
+            lambda *_args: (project_root, 0),
+        )
+        monkeypatch.setattr(verify, "_build_reproducible_wheel", lambda *args: (True, ""))
+        monkeypatch.setattr(verify.subprocess, "run", _fake_run)
+
+        rebuilt_dir = temp_root / "rebuilt"
+        ok, output = verify._build_reproducible_artifacts(str(source_artifact), str(rebuilt_dir))
+
+        assert ok is True
+        assert output == ""
+        assert (rebuilt_dir / "apache_burr-0.41.0.tar.gz").read_bytes() == b"rebuilt sdist"
 
 
 def test_render_vote_email_includes_status_counts():

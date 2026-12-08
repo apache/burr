@@ -810,6 +810,13 @@ def _reproducible_build_environment(source_date_epoch: int) -> dict[str, str]:
     return env
 
 
+def _stage_sdist_license(project_root: Path) -> None:
+    source_license = project_root / "LICENSE-sdist"
+    target_license = project_root / "LICENSE"
+    if source_license.is_file():
+        shutil.copyfile(source_license, target_license)
+
+
 def _load_apache_release_module(project_root: Path):
     module_path = project_root / "scripts" / "apache_release.py"
     spec = importlib.util.spec_from_file_location("apache_release_for_verify", module_path)
@@ -859,6 +866,7 @@ def _build_reproducible_artifacts(source_artifact: str, output_dir: str) -> tupl
             project_root, source_epoch = _extract_project_root_and_epoch(source_artifact, temp_dir)
         except (OSError, tarfile.TarError, ValueError) as exc:
             return False, f"unable to read source epoch: {exc}"
+        _stage_sdist_license(project_root)
         version_match = re.search(r"(\d+\.\d+\.\d+)", os.path.basename(source_artifact))
         if version_match is None:
             return False, f"unable to determine version from {os.path.basename(source_artifact)}"
