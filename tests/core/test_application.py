@@ -71,6 +71,7 @@ from burr.core.persistence import (
     BaseStateLoader,
     BaseStatePersister,
     DevNullPersister,
+    InMemoryPersister,
     PersistedStateData,
     PersisterHookAsync,
     SQLLitePersister,
@@ -5101,6 +5102,57 @@ def test_application__process_control_flow_params():
     assert sorted(halt_after) == ["test_action", "test_action_2"]
     assert halt_before == ["test_action"]
     assert inputs == {}
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+@pytest.mark.parametrize("use_graph", [False, True])
+def test_initialize_from_rejects_unknown_saved_action(status, use_graph):
+    @action(reads=[], writes=[])
+    def current_action(state: State) -> State:
+        return state
+
+    @action(reads=[], writes=[])
+    def alternate_action(state: State) -> State:
+        return state
+
+    persister = InMemoryPersister()
+    persister.save("my-partition", "my-app", 3, "old_action", State(), status)
+    if use_graph:
+        graph = (
+            GraphBuilder()
+            .with_actions(current_action, alternate_action)
+            .with_transitions(("current_action", "alternate_action"))
+            .build()
+        )
+        builder = ApplicationBuilder().with_graph(graph)
+    else:
+        builder = (
+            ApplicationBuilder()
+            .with_actions(current_action, alternate_action)
+            .with_transitions(("current_action", "alternate_action"))
+        )
+    builder = (
+        builder
+        .initialize_from(
+            initializer=persister,
+            resume_at_next_action=True,
+            default_state={},
+            default_entrypoint="current_action",
+        )
+        .with_identifiers(partition_key="my-partition", app_id="my-app")
+    )
+
+    with pytest.raises(ValueError, match="Cannot resume from saved action 'old_action'") as exc:
+        builder.build()
+
+    for detail in (
+        "my-partition",
+        "my-app",
+        "sequence_id=3",
+        "alternate_action",
+        "current_action",
+    ):
+        assert detail in str(exc.value)
 
 
 def test_initialize_from_applies_override_state_values():
