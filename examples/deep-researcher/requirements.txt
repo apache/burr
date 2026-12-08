@@ -18,3 +18,4 @@
 burr[start]
 openai
 tavily-python
+mcp>=2,<3
