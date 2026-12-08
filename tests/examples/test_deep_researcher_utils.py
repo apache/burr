@@ -78,10 +78,45 @@ def test_parallel_results_are_normalized_for_existing_formatters():
     }
 
 
+def test_parallel_results_honor_max_results():
+    response = {
+        "results": [
+            {"title": "First", "url": "https://example.com/1", "excerpts": ["One"]},
+            {"title": "Second", "url": "https://example.com/2", "excerpts": ["Two"]},
+        ]
+    }
+
+    results = utils._normalize_parallel_results(response, max_results=1)
+
+    assert results["results"] == [
+        {
+            "title": "First",
+            "url": "https://example.com/1",
+            "content": "One",
+            "raw_content": None,
+        }
+    ]
+
+
+def test_web_search_passes_max_results_to_parallel(monkeypatch):
+    monkeypatch.setenv(utils.SEARCH_PROVIDER_ENV_VAR, "parallel")
+    calls = {}
+
+    def fake_parallel_search(query, max_results):
+        calls["query"] = query
+        calls["max_results"] = max_results
+        return {"results": []}
+
+    monkeypatch.setattr(utils, "parallel_search", fake_parallel_search)
+
+    assert utils.web_search("Burr release notes", max_results=1) == {"results": []}
+    assert calls == {"query": "Burr release notes", "max_results": 1}
+
+
 def test_parallel_failure_does_not_fall_back_to_tavily(monkeypatch):
     monkeypatch.setenv(utils.SEARCH_PROVIDER_ENV_VAR, "parallel")
 
-    def fail_parallel_search(query):
+    def fail_parallel_search(query, max_results):
         raise utils.SearchProviderError("rate limited")
 
     monkeypatch.setattr(utils, "parallel_search", fail_parallel_search)

@@ -15,6 +15,7 @@ SUPPORTED_SEARCH_PROVIDERS = {"auto", "parallel", "tavily"}
 class SearchProviderError(RuntimeError):
     """Raised when the configured web search provider cannot serve a request."""
 
+
 try:
     from tavily import TavilyClient
 except ImportError:
@@ -160,7 +161,7 @@ def _parallel_query(query):
     }
 
 
-def _normalize_parallel_results(search_response):
+def _normalize_parallel_results(search_response, max_results=None):
     """Convert Parallel MCP structured search results to the example's result shape."""
     results = []
     for result in search_response.get("results", []):
@@ -173,6 +174,8 @@ def _normalize_parallel_results(search_response):
                 "raw_content": None,
             }
         )
+    if max_results is not None:
+        results = results[:max_results]
     return {"results": results}
 
 
@@ -214,7 +217,7 @@ async def _call_parallel_search(query):
             return await session.call_tool("web_search", _parallel_query(query))
 
 
-async def _parallel_search_async(query):
+async def _parallel_search_async(query, max_results=3):
     try:
         tool_result = await asyncio.wait_for(
             _call_parallel_search(query), timeout=PARALLEL_MCP_TIMEOUT_SECONDS
@@ -231,17 +234,19 @@ async def _parallel_search_async(query):
             content.text for content in tool_result.content if hasattr(content, "text")
         )
         raise SearchProviderError(f"Parallel Search failed: {message}")
-    return _normalize_parallel_results(_tool_result_payload(tool_result))
+    return _normalize_parallel_results(_tool_result_payload(tool_result), max_results=max_results)
 
 
-def parallel_search(query):
+def parallel_search(query, max_results=3):
     """Search Parallel's keyless MCP server and return Tavily-compatible results."""
-    return asyncio.run(_parallel_search_async(query))
+    return asyncio.run(_parallel_search_async(query, max_results=max_results))
 
 
 def web_search(query, include_raw_content=True, max_results=3):
     """Search with the configured provider without falling back after a provider failure."""
     provider = get_search_provider()
     if provider == "tavily":
-        return tavily_search(query, include_raw_content=include_raw_content, max_results=max_results)
-    return parallel_search(query)
+        return tavily_search(
+            query, include_raw_content=include_raw_content, max_results=max_results
+        )
+    return parallel_search(query, max_results=max_results)
