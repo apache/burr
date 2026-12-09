@@ -71,7 +71,9 @@ from burr.core.persistence import (
     BaseStateLoader,
     BaseStatePersister,
     DevNullPersister,
+    InMemoryPersister,
     PersistedStateData,
+    PersisterHook,
     PersisterHookAsync,
     SQLLitePersister,
 )
@@ -2039,6 +2041,56 @@ async def test_cancelled_action_persists_failure_and_is_retried(execute_method, 
     assert attempts == 2
     assert resumed.state["observed"] == 1
     assert (await persister.load("test", "cancelled-action"))["status"] == "completed"
+
+
+def test_keyboard_interrupt_persists_failure_for_sync_step():
+    persister = InMemoryPersister()
+
+    @action(reads=["count"], writes=["count"])
+    def interrupt(state):
+        raise KeyboardInterrupt
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(interrupt)
+        .with_entrypoint("interrupt")
+        .with_state(count=0)
+        .with_identifiers(app_id="keyboard-interrupt", partition_key="test")
+        .with_hooks(PersisterHook(persister))
+        .build()
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        app.step()
+
+    saved = persister.load("test", "keyboard-interrupt")
+    assert saved["status"] == "failed"
+    assert saved["state"]["count"] == 0
+
+
+async def test_keyboard_interrupt_persists_failure_for_async_step():
+    persister = AsyncInMemoryPersister()
+
+    @action(reads=["count"], writes=["count"])
+    async def interrupt(state):
+        raise KeyboardInterrupt
+
+    app = await (
+        ApplicationBuilder()
+        .with_actions(interrupt)
+        .with_entrypoint("interrupt")
+        .with_state(count=0)
+        .with_identifiers(app_id="keyboard-interrupt", partition_key="test")
+        .with_hooks(PersisterHookAsync(persister))
+        .abuild()
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        await app.astep()
+
+    saved = await persister.load("test", "keyboard-interrupt")
+    assert saved["status"] == "failed"
+    assert saved["state"]["count"] == 0
 
 
 def test_app_step_context():
