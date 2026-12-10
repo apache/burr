@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import os
 from pathlib import Path
 from typing import Iterable, Literal
 
@@ -34,13 +35,19 @@ from burr.core import Application, ApplicationBuilder, State, expr, when
 from burr.core.action import action
 from burr.tracking import LocalTrackingClient
 
-load_dotenv()  # load your GOOGLE_API_KEY and EXA_API_KEY from a .env file
+load_dotenv()  # load your GOOGLE_API_KEY and EXA_API_KEY (or FIRECRAWL_API_KEY) from a .env file
 
 
 ask_gemini = instructor.from_gemini(
     client=genai.GenerativeModel(model_name="gemini-1.5-flash-latest")
 )
-exa = Exa(api_key=None)
+WEB_SEARCH_PROVIDER = os.getenv("WEB_SEARCH_PROVIDER", "exa").lower()  # "exa" or "firecrawl"
+if WEB_SEARCH_PROVIDER == "firecrawl":
+    from firecrawl import Firecrawl
+
+    firecrawl = Firecrawl(api_key=os.environ["FIRECRAWL_API_KEY"])
+else:
+    exa = Exa(api_key=None)
 
 BURR_DOCS_DIR = Path("burr_docs")
 DOC_THRESH = 512
@@ -402,14 +409,25 @@ def search_exa(state: State) -> tuple[dict[str, list[str]], State]:
     More details about the Exa API:
         - https://docs.exa.ai/reference/getting-started
         - https://github.com/exa-labs/exa-py
+
+    Set `WEB_SEARCH_PROVIDER=firecrawl` to use Firecrawl Search instead:
+        - https://docs.firecrawl.dev/features/search?utm_source=burr&utm_medium=integration
     """
     try:
-        exa_search_results = exa.search_and_contents(
-            query=state["exa_search_keywords"],
-            num_results=state["docs_limit"],
-            highlights=True,
-        )
-        exa_search_results = [res.highlights[0] for res in exa_search_results.results]
+        if WEB_SEARCH_PROVIDER == "firecrawl":
+            search_data = firecrawl.search(state["exa_search_keywords"], limit=state["docs_limit"])
+            exa_search_results = [
+                "\n".join(filter(None, [res.title, res.description]))
+                for res in (search_data.web or [])
+                if res.title or res.description
+            ]
+        else:
+            exa_search_results = exa.search_and_contents(
+                query=state["exa_search_keywords"],
+                num_results=state["docs_limit"],
+                highlights=True,
+            )
+            exa_search_results = [res.highlights[0] for res in exa_search_results.results]
     except Exception as e:
         print(f"Error in search_exa: {e}")
         exa_search_results = []
