@@ -903,11 +903,17 @@ def _compare_rebuilt_artifacts(
 ) -> bool:
     all_valid = True
 
+    # verify_reproducible_build() rejects ambiguous release sdist inputs before
+    # starting a rebuild; this function compares one release sdist against one
+    # rebuilt sdist for that already-validated input.
     if release_artifacts["sdist"]:
         release_sdist = os.path.join(artifacts_dir, release_artifacts["sdist"][0])
         rebuilt_sdists = sorted(glob.glob(os.path.join(rebuilt_dir, "*.tar.gz")))
-        if not rebuilt_sdists:
-            summary.fail("Rebuilt sdist checksum", "no rebuilt sdist produced")
+        if len(rebuilt_sdists) != 1:
+            summary.fail(
+                "Rebuilt sdist checksum",
+                f"expected exactly one rebuilt sdist, found {len(rebuilt_sdists)}",
+            )
             all_valid = False
         else:
             rebuilt_sdist = rebuilt_sdists[0]
@@ -974,6 +980,24 @@ def verify_reproducible_build(
     source_candidates = release_artifacts["source"] or release_artifacts["sdist"]
     if not source_candidates:
         summary.fail("Rebuild source artifact", "no source or sdist tarball found")
+        return False
+    if len(source_candidates) > 1:
+        candidate_kind = (
+            "source archive" if release_artifacts["source"] else "source archive or sdist"
+        )
+        summary.fail(
+            "Rebuild source artifact",
+            f"expected exactly one {candidate_kind}, found {len(source_candidates)}: "
+            + ", ".join(source_candidates),
+        )
+        return False
+    # Reject ambiguous release sdists before paying for a rebuild. A release
+    # has exactly one sdist; comparing only [0] would hide a bad second file.
+    if len(release_artifacts["sdist"]) > 1:
+        summary.fail(
+            "Rebuilt sdist checksum",
+            f"expected exactly one release sdist, found {len(release_artifacts['sdist'])}",
+        )
         return False
 
     if shutil.which("flit") is None:
