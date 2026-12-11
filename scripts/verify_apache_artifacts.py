@@ -982,7 +982,9 @@ def verify_reproducible_build(
         summary.fail("Rebuild source artifact", "no source or sdist tarball found")
         return False
     if len(source_candidates) > 1:
-        candidate_kind = "source archive" if release_artifacts["source"] else "source archive or sdist"
+        candidate_kind = (
+            "source archive" if release_artifacts["source"] else "source archive or sdist"
+        )
         summary.fail(
             "Rebuild source artifact",
             f"expected exactly one {candidate_kind}, found {len(source_candidates)}: "
