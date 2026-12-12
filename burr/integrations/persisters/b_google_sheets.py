@@ -136,7 +136,9 @@ class GoogleSheetsBasePersister(persistence.BaseStatePersister):
             worksheet permanently uninitialized, so it is rejected instead.
         """
         rows = self.worksheet.get_all_values()
-        if not rows:
+        # gspread returns ``[[]]`` (not ``[]``) for an empty worksheet, and blank cells come
+        # back as ``""``, so "empty" means no non-blank cell anywhere.
+        if not any(cell for row in rows for cell in row):
             self.worksheet.append_row(COLUMNS)
             return
         if rows[0] != COLUMNS:

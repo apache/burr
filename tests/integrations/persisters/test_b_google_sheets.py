@@ -57,6 +57,32 @@ def test_initialize_is_idempotent(persister):
     assert persister.worksheet.rows.count(COLUMNS) == 1
 
 
+class GspreadEmptyShapeWorksheet(FakeWorksheet):
+    """Mirrors real gspread, whose ``get_all_values()`` returns ``[[]]`` for an empty worksheet."""
+
+    def get_all_values(self) -> list[list[str]]:
+        return super().get_all_values() or [[]]
+
+
+@pytest.mark.parametrize("empty_rows", [[], [[]], [[""]], [["", ""], [""]]])
+def test_initialize_treats_blank_worksheet_as_empty(empty_rows):
+    worksheet = FakeWorksheet(empty_rows)
+    p = GoogleSheetsBasePersister(worksheet)
+    p.initialize()
+    assert worksheet.rows[-1] == COLUMNS
+
+
+def test_initialize_on_gspread_empty_shape_is_idempotent():
+    worksheet = GspreadEmptyShapeWorksheet()
+    p = GoogleSheetsBasePersister(worksheet)
+    p.initialize()
+    p.initialize()
+    assert worksheet.rows == [COLUMNS]
+    assert p.is_initialized()
+    p.save("pk", "app_id", 1, "pos", state.State({"a": 1}), "completed")
+    assert p.load("pk", "app_id")["state"].get_all() == {"a": 1}
+
+
 def test_initialize_rejects_incompatible_header():
     """A worksheet whose first row is not our header must not get a second header appended."""
     worksheet = FakeWorksheet([["name", "email"], ["a", "a@example.com"]])
