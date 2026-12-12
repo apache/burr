@@ -188,6 +188,7 @@ class AsyncSQLitePersister(AsyncBaseStatePersister, BaseCopyable):
         return self._initialized
 
     async def list_app_ids(self, partition_key: Optional[str] = None, **kwargs) -> list[str]:
+        """Lists each app once, newest timestamp first, breaking ties by insertion order."""
         partition_key = (
             partition_key
             if partition_key is not None
@@ -195,11 +196,15 @@ class AsyncSQLitePersister(AsyncBaseStatePersister, BaseCopyable):
         )
 
         cursor = await self.connection.cursor()
+        # Only rows at each app's latest timestamp may break an ordering tie.
         await cursor.execute(
-            f"SELECT DISTINCT app_id FROM {self.table_name} "
-            f"WHERE partition_key = ? "
-            f"ORDER BY created_at DESC",
-            (partition_key,),
+            f"SELECT saved.app_id FROM {self.table_name} AS saved "
+            f"JOIN (SELECT app_id, MAX(created_at) AS created_at FROM {self.table_name} "
+            f"WHERE partition_key = ? GROUP BY app_id) AS latest "
+            f"ON saved.app_id = latest.app_id AND saved.created_at IS latest.created_at "
+            f"WHERE saved.partition_key = ? GROUP BY saved.app_id "
+            f"ORDER BY MAX(saved.created_at) DESC, MAX(saved.rowid) DESC",
+            (partition_key, partition_key),
         )
         app_ids = [row[0] for row in await cursor.fetchall()]
         return app_ids
@@ -229,11 +234,11 @@ class AsyncSQLitePersister(AsyncBaseStatePersister, BaseCopyable):
         logger.debug("Loading %s, %s, %s", partition_key, app_id, sequence_id)
         cursor = await self.connection.cursor()
         if app_id is None:
-            # get latest for all app_ids
+            # CURRENT_TIMESTAMP has second precision; break ties by insertion order.
             await cursor.execute(
                 f"SELECT position, state, sequence_id, app_id, created_at, status FROM {self.table_name} "
                 f"WHERE partition_key = ? "
-                f"ORDER BY CREATED_AT DESC LIMIT 1",
+                f"ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 (partition_key,),
             )
         elif sequence_id is None:

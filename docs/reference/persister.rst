@@ -42,6 +42,8 @@ We currently support the following database integrations:
     +-------------+-----------+-----------------------------------------------------+---------------+-----------------------------------------------------+
     | MongoDB     | pymongo   | :ref:`MongoDBBasePersister <syncmongoref>`          | ❌            | ❌                                                  |
     +-------------+-----------+-----------------------------------------------------+---------------+-----------------------------------------------------+
+    | Aerospike   | aerospike | :ref:`AerospikeBasePersister <syncaerospikeref>`    | ❌            | ❌                                                  |
+    +-------------+-----------+-----------------------------------------------------+---------------+-----------------------------------------------------+
     | Google      | gspread   | :ref:`GoogleSheetsBasePersister <syncsheetsref>`    | ❌            | ❌                                                  |
     | Sheets      |           |                                                     |               |                                                     |
     +-------------+-----------+-----------------------------------------------------+---------------+-----------------------------------------------------+
@@ -132,12 +134,20 @@ Currently we support the following, although we highly recommend you contribute 
 
    .. automethod:: __init__
 
+.. _syncaerospikeref:
+
+.. autoclass:: burr.integrations.persisters.b_aerospike.AerospikeBasePersister
+   :members:
+
+   .. automethod:: __init__
+
 .. _syncsheetsref:
 
 .. autoclass:: burr.integrations.persisters.b_google_sheets.GoogleSheetsBasePersister
    :members:
 
    .. automethod:: __init__
+
 
 
 Note that the :py:class:`LocalTrackingClient <burr.tracking.client.LocalTrackingClient>` leverages the :py:class:`BaseStateLoader <burr.core.persistence.BaseStateLoader>` to allow loading state,

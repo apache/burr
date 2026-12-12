@@ -73,6 +73,148 @@ async def test_async_persistence_lists_app_ids(async_persistence):
     assert set(app_ids) == set(["app_id1", "app_id2"])
 
 
+async def test_async_persistence_list_app_ids_is_unique_and_newest_first(async_persistence):
+    """Each app appears once, ordered by its most recent save."""
+    await async_persistence.initialize()
+    saves = [
+        ("a-app", 0, "2026-01-01 00:00:01"),
+        ("z-app", 0, "2026-01-01 00:00:02"),
+        ("a-app", 1, "2026-01-01 00:00:03"),
+    ]
+    for app_id, sequence_id, created_at in saves:
+        await async_persistence.save("pk", app_id, sequence_id, "position", State({}), "completed")
+        await async_persistence.connection.execute(
+            "UPDATE test_table SET created_at = ? WHERE app_id = ? AND sequence_id = ?",
+            (created_at, app_id, sequence_id),
+        )
+    await async_persistence.connection.commit()
+    assert await async_persistence.list_app_ids("pk") == ["a-app", "z-app"]
+
+
+@pytest.mark.parametrize("partition_key", [None, "", "tenant", " "])
+@pytest.mark.parametrize("latest_app", ["a-app", "z-app"])
+async def test_async_sqlite_list_app_ids_breaks_timestamp_ties(tmp_path, partition_key, latest_app):
+    db_path = str(tmp_path / "app-order.db")
+    first_app = "z-app" if latest_app == "a-app" else "a-app"
+    read_keys = (None, "") if partition_key in (None, "") else (partition_key,)
+    async with AsyncSQLitePersister.from_values(
+        db_path=db_path, table_name="test_table"
+    ) as persister:
+        await persister.initialize()
+        assert await persister.list_app_ids(partition_key) == []
+        for app_id, sequence_id in [(latest_app, 0), (first_app, 0), (latest_app, 1)]:
+            await persister.save(
+                partition_key, app_id, sequence_id, "step", State({"app": app_id}), "completed"
+            )
+        # A later row for the same app in another partition must not affect the order.
+        await persister.save("other-partition", first_app, 2, "step", State({}), "completed")
+        # Avoid wall-clock races: all saves have exactly the same timestamp.
+        await persister.connection.execute(
+            "UPDATE test_table SET created_at = '2026-01-01 00:00:00'"
+        )
+        await persister.connection.commit()
+        for read_key in read_keys:
+            assert await persister.list_app_ids(read_key) == [latest_app, first_app]
+
+    async with AsyncSQLitePersister.from_values(
+        db_path=db_path, table_name="test_table"
+    ) as persister:
+        for read_key in read_keys:
+            app_ids = await persister.list_app_ids(read_key)
+            assert app_ids == [latest_app, first_app]
+            assert (await persister.load(read_key, None))["app_id"] == app_ids[0]
+            assert (await persister.load(read_key, app_ids[0]))["state"] == State(
+                {"app": latest_app}
+            )
+        assert await persister.list_app_ids("missing-partition") == []
+
+
+@pytest.mark.parametrize(
+    "timestamps,expected",
+    [
+        (
+            ["2026-01-02 00:00:00", "2026-01-01 00:00:00", "2026-01-01 00:00:00"],
+            ["a-app", "z-app"],
+        ),
+        (
+            ["2026-01-02 00:00:00", "2026-01-02 00:00:00", "2026-01-01 00:00:00"],
+            ["z-app", "a-app"],
+        ),
+        ([None, None, None], ["a-app", "z-app"]),
+        ([None, "2026-01-02 00:00:00", None], ["z-app", "a-app"]),
+        (["2026-01-02 00:00:00", "2026-01-02 00:00:00", None], ["z-app", "a-app"]),
+    ],
+    ids=[
+        "timestamp-before-insertion-order",
+        "tie-break-uses-latest-timestamp-row",
+        "all-timestamps-null",
+        "null-only-app-sorts-last",
+        "null-row-does-not-break-timestamp-tie",
+    ],
+)
+async def test_async_sqlite_list_app_ids_prioritizes_latest_timestamp_rows(timestamps, expected):
+    async with AsyncSQLitePersister.from_values(
+        db_path=":memory:", table_name="test_table"
+    ) as persister:
+        await persister.initialize()
+        saves = [("a-app", 0), ("z-app", 0), ("a-app", 1)]
+        for (app_id, sequence_id), created_at in zip(saves, timestamps):
+            await persister.save("pk", app_id, sequence_id, "step", State({}), "completed")
+            await persister.connection.execute(
+                "UPDATE test_table SET created_at = ? WHERE app_id = ? AND sequence_id = ?",
+                (created_at, app_id, sequence_id),
+            )
+        await persister.connection.commit()
+        assert await persister.list_app_ids("pk") == expected
+        assert (await persister.load("pk", None))["app_id"] == expected[0]
+
+
+@pytest.mark.parametrize("partition_key", [None, "partition"])
+@pytest.mark.parametrize("latest_app,latest_sequence", [("a-app", 12), ("z-app", 0)])
+async def test_async_sqlite_load_latest_breaks_timestamp_ties(
+    tmp_path, partition_key, latest_app, latest_sequence
+):
+    db_path = str(tmp_path / "checkpoints.db")
+    async with AsyncSQLitePersister.from_values(
+        db_path=db_path, table_name="test_table"
+    ) as persister:
+        await persister.initialize()
+        await persister.save(partition_key, "a-app", 11, "first", State({"step": 1}), "completed")
+        await persister.save(
+            partition_key, latest_app, latest_sequence, "second", State({"step": 2}), "completed"
+        )
+        await persister.save("other-partition", "other-app", 999, "other", State({}), "completed")
+        # Model saves within the same second without depending on wall-clock timing.
+        await persister.connection.execute(
+            "UPDATE test_table SET created_at = '2026-01-01 00:00:00'"
+        )
+        await persister.connection.commit()
+
+    async with AsyncSQLitePersister.from_values(
+        db_path=db_path, table_name="test_table"
+    ) as persister:
+        loaded = await persister.load(partition_key, None)
+        assert loaded["app_id"] == latest_app
+        assert loaded["sequence_id"] == latest_sequence
+        assert loaded["position"] == "second"
+        assert loaded["state"] == State({"step": 2})
+        assert loaded["status"] == "completed"
+        assert (await persister.load(partition_key, "a-app", 11))["state"] == State({"step": 1})
+
+
+async def test_async_sqlite_load_latest_prioritizes_timestamp(async_persistence):
+    persister = async_persistence
+    await persister.initialize()
+    await persister.save("partition", "a-app", 1, "first", State({"step": 1}), "completed")
+    await persister.save("partition", "z-app", 0, "second", State({"step": 2}), "completed")
+    await persister.connection.execute(
+        "UPDATE test_table SET created_at = CASE app_id "
+        "WHEN 'a-app' THEN '2026-01-02 00:00:00' ELSE '2026-01-01 00:00:00' END"
+    )
+    await persister.connection.commit()
+    assert (await persister.load("partition", None))["state"] == State({"step": 1})
+
+
 @pytest.mark.parametrize(
     "method_name,kwargs",
     [
