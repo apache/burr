@@ -57,6 +57,26 @@ def test_initialize_is_idempotent(persister):
     assert persister.worksheet.rows.count(COLUMNS) == 1
 
 
+def test_initialize_rejects_incompatible_header():
+    """A worksheet whose first row is not our header must not get a second header appended."""
+    worksheet = FakeWorksheet([["name", "email"], ["a", "a@example.com"]])
+    p = GoogleSheetsBasePersister(worksheet)
+    with pytest.raises(ValueError, match="does not match the expected header"):
+        p.initialize()
+    with pytest.raises(ValueError):
+        p.initialize()
+    assert worksheet.rows == [["name", "email"], ["a", "a@example.com"]]
+    assert not p.is_initialized()
+
+
+def test_empty_string_and_none_partition_keys_are_aliases(persister):
+    persister.save(None, "app_id", 1, "pos", state.State({"a": 1}), "completed")
+    assert persister.load("", "app_id")["state"].get_all() == {"a": 1}
+    assert persister.list_app_ids("") == ["app_id"]
+    with pytest.raises(ValueError):
+        persister.save("", "app_id", 1, "pos", state.State({"a": 2}), "completed")
+
+
 def test_is_initialized_false_on_empty_worksheet():
     assert not GoogleSheetsBasePersister(FakeWorksheet()).is_initialized()
 

@@ -68,6 +68,15 @@ class GoogleSheetsBasePersister(persistence.BaseStatePersister):
     Each saved step is appended as a single row. The first row of the worksheet is a header
     (see :py:data:`COLUMNS`), written by :py:meth:`initialize`, and is skipped by every read.
 
+    Limitations:
+
+    * **Partition keys:** Sheets cannot store a null, so a ``partition_key`` of ``None`` is
+      stored as an empty cell. ``None`` and ``""`` therefore refer to the same partition.
+    * **Concurrency:** this persister is not safe for concurrent writers to the same
+      application. The duplicate-key check in :py:meth:`save` and the row append are two
+      separate API calls, so two processes saving the same step at the same time can both
+      append a row. Use one writer per ``(partition_key, app_id)``.
+
     Use this class directly if you want to control the ``gspread`` worksheet object yourself,
     or use :py:meth:`from_values` to build one from a service account file.
     """
@@ -118,13 +127,24 @@ class GoogleSheetsBasePersister(persistence.BaseStatePersister):
         self.serde_kwargs = serde_kwargs
 
     def initialize(self):
-        """Writes the header row if the worksheet does not already have one.
+        """Writes the header row to an empty worksheet.
 
         This is idempotent -- calling it on an initialized worksheet is a no-op.
+
+        :raises ValueError: if the worksheet is not empty and its first row is not the
+            expected header. Appending a header below existing content would leave the
+            worksheet permanently uninitialized, so it is rejected instead.
         """
-        if self.is_initialized():
+        rows = self.worksheet.get_all_values()
+        if not rows:
+            self.worksheet.append_row(COLUMNS)
             return
-        self.worksheet.append_row(COLUMNS)
+        if rows[0] != COLUMNS:
+            raise ValueError(
+                f"Worksheet is not empty and its first row {rows[0]!r} does not match the "
+                f"expected header {COLUMNS!r}. Use an empty worksheet, or one previously "
+                f"initialized by this persister."
+            )
 
     def is_initialized(self) -> bool:
         """Whether the worksheet has the expected header row."""
