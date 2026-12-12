@@ -204,6 +204,10 @@ The tools read from the same backend as the UI:
      - ``annotate_step``, ``list_annotations``
      - Notes on steps, shown in the UI. Needs a backend with annotations (the local one).
 
+Burr records state when a step ends. A step that is still running has no recorded state:
+``get_step`` returns ``state: null`` for it, ``diff_state`` and ``export_test_case``
+return a tool error, and ``key_history`` skips it instead of inventing a change.
+
 By default the tools return small results, so a large app does not flood the assistant's
 context. Nothing is out of reach: step lists and key histories take ``start``/``limit``, and
 values longer than 2,000 characters come back as a preview plus their size unless the caller
