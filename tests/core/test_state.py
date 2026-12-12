@@ -122,9 +122,23 @@ def test_state_wipe_keep():
 
 
 def test_state_wipe_all():
-    state = State({"foo": "bar", "baz": "qux"})
+    state = State({"foo": "bar", "baz": [1, 2]})
     wiped = state.wipe()
     assert wiped.get_all() == {}
+    assert state.get_all() == {"foo": "bar", "baz": [1, 2]}
+    assert State().wipe().get_all() == {}
+
+
+def test_state_wipe_empty_lists():
+    state = State({"foo": "bar", "baz": "qux"})
+    assert state.wipe(delete=[]).get_all() == {"foo": "bar", "baz": "qux"}
+    assert state.wipe(keep=[]).get_all() == {}
+
+
+def test_state_wipe_delete_and_keep_raises():
+    state = State({"foo": "bar", "baz": "qux"})
+    with pytest.raises(ValueError, match="both delete and keep"):
+        state.wipe(delete=["foo"], keep=["baz"])
 
 
 def test_state_append_validate_failure():
@@ -232,6 +246,7 @@ def test_state_apply_keeps_typing_system():
     state = State({"foo": "bar"}, typing_system=SimpleTypingSystem())
     assert state.update(foo="baz").typing_system is state.typing_system
     assert state.subset("foo").typing_system is state.typing_system
+    assert state.wipe().typing_system is state.typing_system
 
 
 def test_state_keys_returns_list():
