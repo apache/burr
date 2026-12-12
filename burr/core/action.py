@@ -753,8 +753,8 @@ class Condition(Function):
             ``__import__("subprocess").check_output([...])`` and reach anything the
             host process can reach.
 
-            The ``globals=None`` argument to ``eval`` below is **not** a sandbox:
-            CPython auto-injects ``__builtins__`` when globals is empty or ``None``,
+            The state dictionary passed to ``eval`` is **not** a sandbox:
+            Python auto-injects ``__builtins__`` when it is absent from globals,
             which is in fact relied upon here so that expressions like ``len(x)`` work.
             No part of this function attempts to sandbox the evaluation.
 
@@ -773,10 +773,55 @@ class Condition(Function):
         class NameVisitor(ast.NodeVisitor):
             def __init__(self):
                 self.names = set()
+                self.bound_names = set()
 
             def visit_Name(self, node):
-                if node.id not in all_builtins:
+                if node.id not in all_builtins and node.id not in self.bound_names:
                     self.names.add(node.id)
+
+            def _visit_comprehension(self, node):
+                outer_bindings = self.bound_names.copy()
+                # The first iterable is evaluated outside the comprehension's scope.
+                self.visit(node.generators[0].iter)
+                self.bound_names.update(
+                    target.id
+                    for generator in node.generators
+                    for target in ast.walk(generator.target)
+                    if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store)
+                )
+                for index, generator in enumerate(node.generators):
+                    if index:
+                        self.visit(generator.iter)
+                    self.visit(generator.target)
+                    for condition in generator.ifs:
+                        self.visit(condition)
+                if isinstance(node, ast.DictComp):
+                    self.visit(node.key)
+                    self.visit(node.value)
+                else:
+                    self.visit(node.elt)
+                self.bound_names = outer_bindings
+
+            visit_ListComp = _visit_comprehension
+            visit_SetComp = _visit_comprehension
+            visit_DictComp = _visit_comprehension
+            visit_GeneratorExp = _visit_comprehension
+
+            def visit_Lambda(self, node):
+                for default in [*node.args.defaults, *node.args.kw_defaults]:
+                    if default is not None:
+                        self.visit(default)
+                outer_bindings = self.bound_names.copy()
+                arguments = [
+                    *node.args.posonlyargs,
+                    *node.args.args,
+                    *node.args.kwonlyargs,
+                    node.args.vararg,
+                    node.args.kwarg,
+                ]
+                self.bound_names.update(arg.arg for arg in arguments if arg is not None)
+                self.visit(node.body)
+                self.bound_names = outer_bindings
 
         # Visit the nodes and collect variable names
         visitor = NameVisitor()
@@ -785,11 +830,8 @@ class Condition(Function):
 
         # Compile the expression into a callable function
         def condition_func(state: State) -> bool:
-            __globals = state.get_all()  # we can get all because externally we will subset
-            # NOTE: globals=None is *not* a sandbox -- CPython injects __builtins__
-            # automatically. See the docstring above. Builtins (e.g. ``len``) are
-            # intentionally available to developer-authored expressions.
-            return eval(compile(tree, "<string>", "eval"), None, __globals)
+            # Nested scopes, such as generator expressions, resolve state through globals.
+            return eval(compile(tree, "<string>", "eval"), state.get_all())
 
         return Condition(keys, condition_func, name=expr)
 
