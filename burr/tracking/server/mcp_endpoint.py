@@ -362,10 +362,11 @@ def create_mcp_server(
             """Returns a burr-test-case fixture for one step (state before and after it).
 
             Append it to a JSON file and load it with ``burr.testing.pytest_generate_tests``.
-            The target step must have ended; otherwise there is no expected state. Its
-            predecessor must also have ended, otherwise it cannot supply ``input_state``.
-            A first/forked step keeps the existing TODO sentinel for ``input_state``, and a
-            failed step keeps it for ``expected_state``.
+            Every target step must have ended; otherwise there is no expected state. For a
+            successful target, an existing predecessor must also have ended to supply
+            ``input_state``. A successful first/forked step without a predecessor uses the
+            TODO sentinel for ``input_state``. A failed step uses its own recorded state for
+            ``input_state`` and the TODO sentinel for ``expected_state``.
             """
             logs = await _logs(ctx, project_id, app_id, partition_key)
             step = _step(logs, sequence_id)

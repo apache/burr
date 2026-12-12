@@ -76,6 +76,26 @@ def add_z(state: State) -> State:
     return state.update(z=3)
 
 
+@action(reads=[], writes=["x"])
+def write_x(state: State) -> State:
+    return state.update(x=1)
+
+
+@action(reads=["x"], writes=[])
+def wipe_x(state: State) -> State:
+    return state.wipe(delete=["x"])
+
+
+@action(reads=[], writes=["x"])
+def restore_x(state: State) -> State:
+    return state.update(x=1)
+
+
+@action(reads=["x"], writes=[])
+def faulty(state: State) -> State:
+    raise ValueError("deliberate failure in faulty")
+
+
 async def _logs_from_run(storage_dir, app_id, actions, transitions, halt_after):
     app = (
         ApplicationBuilder()
@@ -274,3 +294,104 @@ async def test_completed_empty_state_remains_empty(tmp_path):
     async with Client(create_mcp_server(_LogsBackend(logs))) as client:
         step = await _call(client, "get_step", project_id=PROJECT, app_id="empty", sequence_id=0)
     assert step["state"] == {}
+
+
+@pytest.mark.asyncio
+async def test_recorded_empty_state_preserves_deletion_and_key_reappearance(tmp_path):
+    """A real recorded ``{}`` is a state, not an unobserved step (review comment #7646668046)."""
+    app_id = "wipe-run"
+    logs = await _logs_from_run(
+        str(tmp_path),
+        app_id,
+        [write_x, wipe_x, restore_x],
+        [("write_x", "wipe_x"), ("wipe_x", "restore_x")],
+        ["restore_x"],
+    )
+
+    # Expectations below are written independently from the real backend records.
+    assert [step.step_start_log.action for step in logs.steps] == [
+        "write_x",
+        "wipe_x",
+        "restore_x",
+    ]
+    for sequence_id, step in enumerate(logs.steps):
+        assert step.step_start_log is not None
+        assert step.step_start_log.sequence_id == sequence_id
+        assert step.step_end_log is not None
+        assert step.step_end_log.sequence_id == sequence_id
+        assert step.step_end_log.exception is None
+        recorded_state = step.step_end_log.state
+        # Burr's private bookkeeping survives the wipe; only user keys are removed.
+        assert "__SEQUENCE_ID" in recorded_state
+        assert "__PRIOR_STEP" in recorded_state
+        user_state = {
+            key: value for key, value in recorded_state.items() if not key.startswith("__")
+        }
+        assert user_state == [{"x": 1}, {}, {"x": 1}][sequence_id]
+
+    ids = {"project_id": PROJECT, "app_id": app_id}
+    async with Client(create_mcp_server(LocalBackend(path=str(tmp_path)))) as client:
+        step = await _call(client, "get_step", **ids, sequence_id=1)
+        into_clear = await _call(client, "diff_state", **ids, from_sequence_id=0, to_sequence_id=1)
+        out_of_clear = await _call(
+            client, "diff_state", **ids, from_sequence_id=1, to_sequence_id=2
+        )
+        history = await _call(client, "key_history", **ids, key="x")
+
+    assert step["state"] == {}
+    assert into_clear == {"added": {}, "removed": ["x"], "changed": {}}
+    assert out_of_clear == {"added": {"x": 1}, "removed": [], "changed": {}}
+    assert history == {
+        "total_changes": 2,
+        "changes": [
+            {"sequence_id": 0, "action": "write_x", "value": 1},
+            {"sequence_id": 2, "action": "restore_x", "value": 1},
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_export_failed_step_with_unobserved_predecessor(tmp_path):
+    """Failed targets use their own state; only successful targets need an ended predecessor.
+
+    The failed target comes from a real Burr run. Removing the predecessor's end
+    record is a schema-level fixture, not a naturally occurring trajectory.
+    """
+    app_id = "failed-run"
+    app = (
+        ApplicationBuilder()
+        .with_actions(write_x, faulty)
+        .with_transitions(("write_x", "faulty"))
+        .with_entrypoint("write_x")
+        .with_identifiers(app_id=app_id)
+        .with_tracker(LocalTrackingClient(project=PROJECT, storage_dir=str(tmp_path)))
+        .build()
+    )
+    with pytest.raises(ValueError, match="deliberate failure in faulty"):
+        app.run(halt_after=["faulty"])
+
+    real_logs = await LocalBackend(path=str(tmp_path)).get_application_logs(
+        None, PROJECT, app_id, None
+    )
+    failed_step = real_logs.steps[1]
+    assert failed_step.step_start_log.action == "faulty"
+    assert failed_step.step_end_log is not None
+    assert "deliberate failure in faulty" in failed_step.step_end_log.exception
+    recorded_state = failed_step.step_end_log.state
+    assert "__SEQUENCE_ID" in recorded_state
+    user_state = {key: value for key, value in recorded_state.items() if not key.startswith("__")}
+    assert user_state == {"x": 1}
+
+    logs = copy.deepcopy(real_logs)
+    logs.steps[0].step_end_log = None  # schema-level fixture: predecessor was never observed
+    async with Client(create_mcp_server(_LogsBackend(logs))) as client:
+        fixture = await _call(
+            client, "export_test_case", project_id=PROJECT, app_id=app_id, sequence_id=1
+        )
+
+    assert fixture == {
+        "action": "faulty",
+        "name": f"faulty_{app_id[:8]}_1",
+        "input_state": {"x": 1},
+        "expected_state": {"TODO:": "fill this in"},
+    }
