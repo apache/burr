@@ -114,6 +114,25 @@ def test_tags_of_a_resumed_app_are_added_to_the_stored_ones(data_dir):
     assert _metadata(data_dir, "prod-v3").tags == {"env": "prod", "prompt": "v4", "user": "a"}
 
 
+@pytest.mark.parametrize(
+    "contents",
+    [
+        '{"type": "application_metadata", "partition_key": ',  # cut off mid-write
+        '{"type": "application_metadata", "tags": {"env": 1}}',  # not a valid model
+    ],
+)
+def test_unreadable_metadata_does_not_stop_a_tagged_app_from_building(data_dir, contents, caplog):
+    # The tracker must not break the application: it warns and leaves the file alone.
+    path = os.path.join(data_dir, PROJECT, "prod-v3", LocalTrackingClient.METADATA_FILENAME)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(contents)
+    with caplog.at_level("WARNING", logger="burr.tracking.client"):
+        _run(data_dir, "prod-v3", {"env": "dev"})
+    assert "Could not add tags" in caplog.text
+    with open(path, encoding="utf-8") as f:
+        assert f.read() == contents
+
+
 @pytest.mark.asyncio
 async def test_an_app_tracked_before_tags_existed(data_dir):
     path = os.path.join(data_dir, PROJECT, "untagged", LocalTrackingClient.METADATA_FILENAME)
