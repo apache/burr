@@ -114,6 +114,27 @@ def test_tags_of_a_resumed_app_are_added_to_the_stored_ones(data_dir):
     assert _metadata(data_dir, "prod-v3").tags == {"env": "prod", "prompt": "v4", "user": "a"}
 
 
+def test_resuming_with_the_same_tags_does_not_rewrite_the_metadata(data_dir, monkeypatch):
+    replaced = []
+    monkeypatch.setattr(os, "replace", lambda *args: replaced.append(args))
+    _run(data_dir, "prod-v3", {"env": "prod"})
+    assert replaced == []
+
+
+def test_adding_tags_leaves_no_temporary_files(data_dir):
+    _run(data_dir, "prod-v3", {"user": "a"})
+    assert sorted(os.listdir(os.path.join(data_dir, PROJECT, "prod-v3"))) == sorted(
+        [LocalTrackingClient.GRAPH_FILENAME, LocalTrackingClient.METADATA_FILENAME, "log.jsonl"]
+    )
+
+
+def test_tags_are_added_when_only_the_metadata_was_tracked(data_dir):
+    # graph.json is missing (for example, deleted), so the tracker rewrites it and keeps the metadata
+    os.remove(os.path.join(data_dir, PROJECT, "prod-v3", LocalTrackingClient.GRAPH_FILENAME))
+    _run(data_dir, "prod-v3", {"user": "a"})
+    assert _metadata(data_dir, "prod-v3").tags == {"env": "prod", "prompt": "v3", "user": "a"}
+
+
 def test_resuming_cannot_remove_a_stored_tag(data_dir):
     # Documented: a rebuild adds and replaces tags, but leaving one out doesn't remove it
     _run(data_dir, "prod-v3", {"prompt": "v4"})
@@ -185,6 +206,29 @@ async def test_local_backend_lists_apps_by_tags(backend):
     assert len(apps) == 1
 
 
+@pytest.mark.asyncio
+async def test_local_backend_tag_filter_respects_the_partition_key(tmp_path):
+    storage_dir = str(tmp_path)
+    for app_id, partition_key in [("a-prod", "a"), ("b-prod", "b")]:
+        tracker = LocalTrackingClient(project=PROJECT, storage_dir=storage_dir)
+        (
+            ApplicationBuilder()
+            .with_actions(count)
+            .with_transitions(("count", "count", default))
+            .with_state(count=0)
+            .with_entrypoint("count")
+            .with_tags({"env": "prod"})
+            .with_identifiers(app_id=app_id, partition_key=partition_key)
+            .with_tracker(tracker)
+            .build()
+            .step()
+        )
+    apps, total = await LocalBackend(path=storage_dir).list_apps_by_tags(
+        None, PROJECT, "a", {"env": "prod"}
+    )
+    assert (total, [a.app_id for a in apps]) == (1, ["a-prod"])
+
+
 @pytest.fixture
 def client(backend, monkeypatch):
     monkeypatch.setattr(run, "backend", backend)
@@ -208,6 +252,14 @@ def test_apps_route_filters_by_tags(client):
     # The value is everything after the first ':'
     response = client.get(APPS_URL, params={"tag": "url:http://localhost:8000"})
     assert _app_ids(response) == {"dev-v3"}
+
+
+def test_apps_route_matches_tag_values_exactly(client, data_dir):
+    # Values may hold spaces and characters that need encoding in a URL
+    value = " a&b #1 50% "
+    _run(data_dir, "odd", {"note": value})
+    assert _app_ids(client.get(APPS_URL, params={"tag": f"note:{value}"})) == {"odd"}
+    assert _app_ids(client.get(APPS_URL, params={"tag": f"note:{value.strip()}"})) == set()
 
 
 @pytest.mark.parametrize(

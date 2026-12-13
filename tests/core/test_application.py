@@ -4150,6 +4150,17 @@ def test_application_builder_with_tags_passes_tags_to_hooks():
     assert app.tags == expected
 
 
+def test_application_tags_are_not_shared_with_the_builder_or_hooks():
+    class _Mutator(PostApplicationCreateHook):
+        def post_application_create(self, *, tags: Dict[str, str], **future_kwargs: Any):
+            tags["hook"] = "changed"
+
+    builder = _counter_builder().with_tags({"env": "prod"}).with_hooks(_Mutator())
+    app = builder.build()
+    builder.tags["env"] = "dev"  # reusing the builder afterwards
+    assert app.tags == {"env": "prod"}
+
+
 def test_application_builder_without_tags_passes_no_tags():
     recorder = _TagsRecorder()
     app = _counter_builder().with_hooks(recorder).build()
