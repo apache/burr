@@ -135,6 +135,40 @@ def test_tags_are_added_when_only_the_metadata_was_tracked(data_dir):
     assert _metadata(data_dir, "prod-v3").tags == {"env": "prod", "prompt": "v3", "user": "a"}
 
 
+def test_adding_tags_keeps_metadata_fields_from_newer_versions(data_dir):
+    # A newer Burr may store fields this one doesn't know; re-tagging must not delete them
+    path = os.path.join(data_dir, PROJECT, "prod-v3", LocalTrackingClient.METADATA_FILENAME)
+    with open(path, encoding="utf-8") as f:
+        stored = json.load(f)
+    stored["added_later"] = {"x": 1}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(stored, f)
+    _run(data_dir, "prod-v3", {"user": "a"})
+    with open(path, encoding="utf-8") as f:
+        rewritten = json.load(f)
+    assert rewritten["added_later"] == {"x": 1}
+    assert rewritten["tags"] == {"env": "prod", "prompt": "v3", "user": "a"}
+
+
+def test_failing_to_write_tags_does_not_stop_the_app_from_building(data_dir, monkeypatch, caplog):
+    path = os.path.join(data_dir, PROJECT, "prod-v3", LocalTrackingClient.METADATA_FILENAME)
+    with open(path, encoding="utf-8") as f:
+        before = f.read()
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    # The temporary file is written, then swapping it in fails
+    monkeypatch.setattr(os, "replace", fail)
+    with caplog.at_level("WARNING", logger="burr.tracking.client"):
+        _run(data_dir, "prod-v3", {"user": "a"})
+    assert "Could not add tags" in caplog.text and "disk full" in caplog.text
+    monkeypatch.undo()
+    with open(path, encoding="utf-8") as f:
+        assert f.read() == before
+    assert not [n for n in os.listdir(os.path.dirname(path)) if n.endswith(".tmp")]
+
+
 def test_resuming_cannot_remove_a_stored_tag(data_dir):
     # Documented: a rebuild adds and replaces tags, but leaving one out doesn't remove it
     _run(data_dir, "prod-v3", {"prompt": "v4"})

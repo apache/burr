@@ -449,34 +449,45 @@ class LocalTrackingClient(
     @staticmethod
     def _add_tags_to_metadata(metadata_path: str, tags: Optional[Dict[str, str]]):
         """Adds the tags of an application that is built again (for example, resumed) to its
-        stored metadata. A new value for a tag that is already stored replaces it."""
+        stored metadata. A new value for a tag that is already stored replaces it.
+
+        The tracker must never stop the application from being built, so if the file can't be
+        read or written, this logs a warning and leaves the file as it was."""
         if not tags or not os.path.exists(metadata_path):
             return
         try:
             with open(metadata_path, encoding="utf-8", errors="replace") as f:
-                metadata = ApplicationMetadataModel.model_validate(json.load(f))
+                stored = json.load(f)
+            # Validate, but merge into what was read, so fields from a newer Burr are kept
+            stored_tags = ApplicationMetadataModel.model_validate(stored).tags
         except (OSError, ValueError) as e:
-            # The tracker must never stop the application from being built, so leave the file
-            # as it is. ValueError covers both bad JSON and a pydantic ValidationError.
+            # ValueError covers both bad JSON and a pydantic ValidationError
             logger.warning(
                 f"Could not add tags {tags} to {metadata_path}, as it could not be read: {e}"
             )
             return
-        merged = {**metadata.tags, **tags}
-        if merged == metadata.tags:
+        merged = {**stored_tags, **tags}
+        if merged == stored_tags:
             return
         if len(merged) > MAX_TAGS:
             logger.warning(
                 f"Not adding tags {tags} to {metadata_path}: together with the stored tags "
-                f"{metadata.tags}, the application would have more than {MAX_TAGS}."
+                f"{stored_tags}, the application would have more than {MAX_TAGS}."
             )
             return
-        metadata.tags = merged
+        stored["tags"] = merged
         # write a new file and swap it in, so a reader never sees a partly written one
         temp_path = f"{metadata_path}.{uuid.uuid4().hex}.tmp"
-        with open(temp_path, "w", errors="replace", encoding="utf-8") as f:
-            json.dump(metadata.model_dump(), f)
-        os.replace(temp_path, metadata_path)
+        try:
+            with open(temp_path, "w", errors="replace", encoding="utf-8") as f:
+                json.dump(stored, f)
+            os.replace(temp_path, metadata_path)
+        except OSError as e:
+            logger.warning(
+                f"Could not add tags {tags} to {metadata_path}, as it could not be written: {e}"
+            )
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
 
     def _append_write_line(self, model: pydantic.BaseModel):
         self.f.write(model.model_dump_json() + "\n")
