@@ -121,13 +121,17 @@ The tracker stores the tags with the application. The Burr UI shows them in the 
 tag. The REST API (``?tag=env:prod``, repeatable) and the MCP endpoint's ``list_apps``
 (``tags={"env": "prod"}``) filter the same way: an app is listed if it has all the given tags.
 
-When you build an application again with the same ``app_id`` (for example, to resume it), the new
-tags are added to the stored ones, and a new value for a tag replaces the old one. Applications
-launched from inside a step (for example, by :ref:`parallelism <parallelism>`) don't inherit the
-tags.
+An application has at most 64 tags, with names of at most 128 characters and values of at most 512.
 
-Only the local tracker and backend store tags for now. The S3 tracker ignores them, and the S3
-backend answers a tag filter with an error.
+When you build an application again with the same ``app_id`` (for example, to resume it), the new
+tags are added to the stored ones, and a new value for a tag replaces the old one. A tag can't be
+removed this way: building the application without it, or without any tags, keeps the stored one.
+If two processes build the same application at the same time, the tags one of them adds can be
+lost. Applications launched from inside a step (for example, by :ref:`parallelism <parallelism>`)
+don't inherit the tags.
+
+Only the local tracker and backend store tags for now. The S3 tracker ignores them (and logs a
+warning saying so), and the S3 backend answers a tag filter with an error.
 
 ---------------
 Tracking Server

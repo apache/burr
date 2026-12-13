@@ -114,6 +114,12 @@ def test_tags_of_a_resumed_app_are_added_to_the_stored_ones(data_dir):
     assert _metadata(data_dir, "prod-v3").tags == {"env": "prod", "prompt": "v4", "user": "a"}
 
 
+def test_resuming_cannot_remove_a_stored_tag(data_dir):
+    # Documented: a rebuild adds and replaces tags, but leaving one out doesn't remove it
+    _run(data_dir, "prod-v3", {"prompt": "v4"})
+    assert _metadata(data_dir, "prod-v3").tags == {"env": "prod", "prompt": "v4"}
+
+
 def test_resuming_never_stores_more_than_max_tags(data_dir, caplog):
     from burr.core.application import MAX_TAGS
 
