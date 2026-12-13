@@ -4158,7 +4158,13 @@ def test_untagged_application_works_with_hooks_that_predate_tags():
             self.called = False
 
         def post_application_create(
-            self, *, app_id, partition_key, state, application_graph, parent_pointer,
+            self,
+            *,
+            app_id,
+            partition_key,
+            state,
+            application_graph,
+            parent_pointer,
             spawning_parent_pointer,
         ):
             self.called = True
