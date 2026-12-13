@@ -127,8 +127,9 @@ When you build an application again with the same ``app_id`` (for example, to re
 tags are added to the stored ones, and a new value for a tag replaces the old one. A tag can't be
 removed this way: building the application without it, or without any tags, keeps the stored one.
 If two processes build the same application at the same time, the tags one of them adds can be
-lost. Applications launched from inside a step (for example, by :ref:`parallelism <parallelism>`)
-don't inherit the tags.
+lost. Changing an application's tags this way also updates the times the UI shows for it, even if
+no step runs. Applications forked from another one, or launched from inside a step (for example,
+by :ref:`parallelism <parallelism>`), don't inherit the tags.
 
 Only the local tracker and backend store tags for now. The S3 tracker ignores them (and logs a
 warning saying so), and the S3 backend answers a tag filter with an error.
