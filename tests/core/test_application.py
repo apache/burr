@@ -4171,6 +4171,36 @@ def test_application_builder_with_tags_rejects_invalid_tags(tags, message):
         _counter_builder().with_tags(tags)
 
 
+def test_application_builder_with_tags_accepts_tags_at_the_limits():
+    from burr.core.application import MAX_TAG_NAME_LENGTH, MAX_TAG_VALUE_LENGTH, MAX_TAGS
+
+    tags = {f"{i:0{MAX_TAG_NAME_LENGTH}d}": "v" * MAX_TAG_VALUE_LENGTH for i in range(MAX_TAGS)}
+    assert _counter_builder().with_tags(tags).build().tags == tags
+
+
+@pytest.mark.parametrize(
+    "tags, message",
+    [
+        ({"n" * 129: "v"}, "at most 128 characters"),
+        ({"env": "v" * 513}, "at most 512 characters"),
+        ({f"k{i}": "v" for i in range(65)}, "at most 64 tags"),
+    ],
+)
+def test_application_builder_with_tags_rejects_tags_over_the_limits(tags, message):
+    with pytest.raises(ValueError, match=message):
+        _counter_builder().with_tags(tags)
+
+
+def test_application_builder_with_tags_limits_the_merged_count():
+    builder = _counter_builder().with_tags({f"a{i}": "v" for i in range(40)})
+    with pytest.raises(ValueError, match="at most 64 tags"):
+        builder.with_tags({f"b{i}": "v" for i in range(40)})
+    # A rejected call leaves the tags as they were, and replacing values doesn't add to the count
+    assert len(builder.tags) == 40
+    builder.with_tags({f"a{i}": "w" for i in range(40)})
+    assert set(builder.tags.values()) == {"w"}
+
+
 async def test_application_gives_graph():
     counter_action = base_counter_action.with_name("counter")
     result_action = Result("count").with_name("result")
