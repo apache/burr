@@ -200,6 +200,7 @@ class S3TrackingClient(SyncTrackingClient):
         self.max_batch_size = 10000  # rather large batch size -- why not? It'll flush every 5 seconds otherwise and we don't want to spam s3 with files
         self.initialized = False
         self.running = True
+        self._warned_about_tags = False
         self.init()
         self.stream_state: Dict[StateKey, StreamState] = dict()
 
@@ -324,6 +325,14 @@ class S3TrackingClient(SyncTrackingClient):
         spawning_parent_pointer: Optional[burr_types.ParentPointer],
         **future_kwargs: Any,
     ):
+        if future_kwargs.get("tags") and not self._warned_about_tags:
+            # TODO -- store tags once the S3 backend's index has a column for them
+            logger.warning(
+                "The S3 tracker does not store tags yet, so the tags set with "
+                "ApplicationBuilder.with_tags() are not saved and can't be filtered on. "
+                "Only the local tracker stores them for now."
+            )
+            self._warned_about_tags = True
         graph = ApplicationModel.from_application_graph(
             application_graph,
         )
