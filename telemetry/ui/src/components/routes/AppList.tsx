@@ -18,14 +18,13 @@
  */
 
 import { useQuery } from 'react-query';
-import { Navigate, useParams } from 'react-router';
 import { Loading } from '../common/loading';
-import { ApplicationSummary, DefaultService } from '../../api';
+import { ApiError, ApplicationSummary, DefaultService } from '../../api';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../common/table';
 import { DateTimeDisplay } from '../common/dates';
 import { useEffect, useState } from 'react';
 import { FunnelIcon, MinusIcon, PlusIcon } from '@heroicons/react/24/outline';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { MdForkRight } from 'react-icons/md';
 import { RiCornerDownRightLine } from 'react-icons/ri';
 import React from 'react';
@@ -379,8 +378,12 @@ export const AppList = () => {
     return <Navigate to={'/projects'} />;
   }
 
-  if (error) return <div>Error loading apps</div>;
-  const shouldDisplayPagination = queriedData ? queriedData.total > pageSize : false;
+  // The server rejects a malformed tag filter, or any tag filter if its backend has no tags. Keep the
+  // filter bar on screen then, with the server's reason, so the filter can be removed.
+  const errorDetail =
+    error instanceof ApiError && typeof error.body?.detail === 'string' ? error.body.detail : null;
+  if (error && tagFilters.length === 0) return <div>Error loading apps</div>;
+  const shouldDisplayPagination = !error && queriedData ? queriedData.total > pageSize : false;
   return (
     <div className="h-full flex flex-col gap-1">
       {tagFilters.length > 0 && (
@@ -403,7 +406,11 @@ export const AppList = () => {
           </button>
         </div>
       )}
-      {queriedData !== undefined ? (
+      {error ? (
+        <div className="text-sm text-red-600 dark:text-red-400">
+          Error loading apps{errorDetail ? `: ${errorDetail}` : ''}
+        </div>
+      ) : queriedData !== undefined ? (
         <AppListTable
           apps={queriedData.applications}
           projectId={projectId}
