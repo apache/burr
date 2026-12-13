@@ -967,6 +967,9 @@ class Application(Generic[ApplicationStateType]):
         self._state_initializer = state_initializer
         self._state_persister = state_persister
         self._tags = dict(tags) if tags is not None else {}
+        # Only pass tags when there are some, so hooks written before tags existed that list their
+        # arguments (rather than taking **future_kwargs) keep working for untagged applications.
+        tag_kwargs = {"tags": dict(self._tags)} if self._tags else {}
         self._adapter_set.call_all_lifecycle_hooks_sync(
             "post_application_create",
             state=self._state,
@@ -975,7 +978,7 @@ class Application(Generic[ApplicationStateType]):
             partition_key=self._partition_key,
             parent_pointer=fork_parent_pointer,
             spawning_parent_pointer=spawning_parent_pointer,
-            tags=dict(self._tags),
+            **tag_kwargs,
         )
 
     # @telemetry.capture_function_usage # todo -- capture usage when we break this up into one that isn't called internally
