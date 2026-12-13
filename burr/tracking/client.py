@@ -451,8 +451,16 @@ class LocalTrackingClient(
         stored metadata. A new value for a tag that is already stored replaces it."""
         if not tags or not os.path.exists(metadata_path):
             return
-        with open(metadata_path, encoding="utf-8", errors="replace") as f:
-            metadata = ApplicationMetadataModel.model_validate(json.load(f))
+        try:
+            with open(metadata_path, encoding="utf-8", errors="replace") as f:
+                metadata = ApplicationMetadataModel.model_validate(json.load(f))
+        except (OSError, ValueError) as e:
+            # The tracker must never stop the application from being built, so leave the file
+            # as it is. ValueError covers both bad JSON and a pydantic ValidationError.
+            logger.warning(
+                f"Could not add tags {tags} to {metadata_path}, as it could not be read: {e}"
+            )
+            return
         merged = {**metadata.tags, **tags}
         if merged == metadata.tags:
             return
