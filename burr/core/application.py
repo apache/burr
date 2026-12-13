@@ -86,6 +86,12 @@ logger = logging.getLogger(__name__)
 PRIOR_STEP = "__PRIOR_STEP"
 SEQUENCE_ID = "__SEQUENCE_ID"
 
+# Bounds on application tags (see ApplicationBuilder.with_tags). The tracking server returns every
+# app's tags in each listing, and the UI puts tag filters in the URL, so keep them small.
+MAX_TAGS = 64
+MAX_TAG_NAME_LENGTH = 128
+MAX_TAG_VALUE_LENGTH = 512
+
 StateType = TypeVar("StateType")
 StateTypeToSet = TypeVar("StateTypeToSet")
 
@@ -2345,7 +2351,8 @@ class ApplicationBuilder(Generic[StateType]):
         tags (``@action(..., tags=[...])``), which group actions within its graph.
 
         :param tags: Tag names and values. Both are strings, and a name is not empty and has no ``:``
-            (the UI and MCP endpoint filter with ``name:value``).
+            (the UI and MCP endpoint filter with ``name:value``). An application has at most
+            ``MAX_TAGS`` (64) tags, with names of at most 128 and values of at most 512 characters.
         :return: The application builder for future chaining.
         """
         for name, value in tags.items():
@@ -2359,7 +2366,25 @@ class ApplicationBuilder(Generic[StateType]):
                     BASE_ERROR_MESSAGE
                     + f"Tag names must not be empty or contain ':', got {name!r}."
                 )
-        self.tags = {**self.tags, **tags}
+            if len(name) > MAX_TAG_NAME_LENGTH:
+                raise ValueError(
+                    BASE_ERROR_MESSAGE
+                    + f"Tag names must be at most {MAX_TAG_NAME_LENGTH} characters, "
+                    f"got one of {len(name)}: {name[:40]!r}..."
+                )
+            if len(value) > MAX_TAG_VALUE_LENGTH:
+                raise ValueError(
+                    BASE_ERROR_MESSAGE
+                    + f"Tag values must be at most {MAX_TAG_VALUE_LENGTH} characters, "
+                    f"got one of {len(value)} for tag {name!r}."
+                )
+        merged = {**self.tags, **tags}
+        if len(merged) > MAX_TAGS:
+            raise ValueError(
+                BASE_ERROR_MESSAGE
+                + f"An application can have at most {MAX_TAGS} tags, got {len(merged)}."
+            )
+        self.tags = merged
         return self
 
     def with_typing(

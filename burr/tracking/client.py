@@ -60,6 +60,7 @@ except ImportError:
 from burr import system
 from burr.common import types as burr_types
 from burr.core import Action, ApplicationGraph, State, serde
+from burr.core.application import MAX_TAGS
 from burr.core.persistence import BaseStateLoader, PersistedStateData
 from burr.integrations.base import require_plugin
 from burr.lifecycle import (
@@ -463,6 +464,12 @@ class LocalTrackingClient(
             return
         merged = {**metadata.tags, **tags}
         if merged == metadata.tags:
+            return
+        if len(merged) > MAX_TAGS:
+            logger.warning(
+                f"Not adding tags {tags} to {metadata_path}: together with the stored tags "
+                f"{metadata.tags}, the application would have more than {MAX_TAGS}."
+            )
             return
         metadata.tags = merged
         # write a new file and swap it in, so a reader never sees a partly written one

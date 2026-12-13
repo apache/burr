@@ -114,6 +114,17 @@ def test_tags_of_a_resumed_app_are_added_to_the_stored_ones(data_dir):
     assert _metadata(data_dir, "prod-v3").tags == {"env": "prod", "prompt": "v4", "user": "a"}
 
 
+def test_resuming_never_stores_more_than_max_tags(data_dir, caplog):
+    from burr.core.application import MAX_TAGS
+
+    _run(data_dir, "many", {f"a{i}": "v" for i in range(40)})
+    with caplog.at_level("WARNING", logger="burr.tracking.client"):
+        _run(data_dir, "many", {f"b{i}": "v" for i in range(40)})
+    assert f"more than {MAX_TAGS}" in caplog.text
+    # The stored tags are left as they were rather than cut down to an arbitrary subset
+    assert _metadata(data_dir, "many").tags == {f"a{i}": "v" for i in range(40)}
+
+
 @pytest.mark.parametrize(
     "contents",
     [
