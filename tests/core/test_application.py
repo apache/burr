@@ -4150,6 +4150,34 @@ def test_application_builder_with_tags_passes_tags_to_hooks():
     assert app.tags == expected
 
 
+def test_untagged_application_works_with_hooks_that_predate_tags():
+    # Hooks are only required to take **future_kwargs on the base class, and some user hooks
+    # list their arguments instead. They must keep working for applications without tags.
+    class _PredatesTags(PostApplicationCreateHook):
+        def __init__(self):
+            self.called = False
+
+        def post_application_create(
+            self, *, app_id, partition_key, state, application_graph, parent_pointer,
+            spawning_parent_pointer,
+        ):
+            self.called = True
+
+    hook = _PredatesTags()
+    _counter_builder().with_hooks(hook).build()
+    assert hook.called
+
+
+def test_untagged_application_passes_no_tags_argument():
+    class _Recorder(PostApplicationCreateHook):
+        def post_application_create(self, **future_kwargs: Any):
+            self.kwargs = future_kwargs
+
+    hook = _Recorder()
+    _counter_builder().with_hooks(hook).build()
+    assert "tags" not in hook.kwargs
+
+
 def test_application_tags_are_not_shared_with_the_builder_or_hooks():
     class _Mutator(PostApplicationCreateHook):
         def post_application_create(self, *, tags: Dict[str, str], **future_kwargs: Any):
@@ -4161,11 +4189,8 @@ def test_application_tags_are_not_shared_with_the_builder_or_hooks():
     assert app.tags == {"env": "prod"}
 
 
-def test_application_builder_without_tags_passes_no_tags():
-    recorder = _TagsRecorder()
-    app = _counter_builder().with_hooks(recorder).build()
-    assert recorder.tags == {}
-    assert app.tags == {}
+def test_application_builder_without_tags_has_no_tags():
+    assert _counter_builder().build().tags == {}
 
 
 @pytest.mark.parametrize(
