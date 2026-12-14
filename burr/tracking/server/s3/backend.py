@@ -121,8 +121,17 @@ def _classify(filename: str) -> FileType:
     return "other"
 
 
-# Sorts after any character a tag value can hold, so ``value < prefix + _MAX_CHAR`` bounds a prefix
-_MAX_CHAR = "\U0010ffff"
+_MAX_CODE_POINT = 0x10FFFF
+
+
+def _prefix_upper_bound(prefix: str) -> Optional[str]:
+    """The smallest string after every string that starts with ``prefix``: the prefix with its last
+    character incremented, after dropping trailing characters that can't be. ``None`` if there is
+    no such string (an empty prefix, or one of only the highest code point)."""
+    stripped = prefix.rstrip(chr(_MAX_CODE_POINT))
+    if not stripped:
+        return None
+    return stripped[:-1] + chr(ord(stripped[-1]) + 1)
 
 
 def _tag_filter_query(tag_filter: TagFilter):
@@ -133,7 +142,9 @@ def _tag_filter_query(tag_filter: TagFilter):
     if tag_filter.value is None:
         return query
     if tag_filter.prefix:
-        return query.filter(value__gte=tag_filter.value, value__lt=tag_filter.value + _MAX_CHAR)
+        query = query.filter(value__gte=tag_filter.value)
+        upper = _prefix_upper_bound(tag_filter.value)
+        return query if upper is None else query.filter(value__lt=upper)
     return query.filter(value=tag_filter.value)
 
 
@@ -574,10 +585,7 @@ class SQLiteS3Backend(
         for metadata, datafile in zip(metadata_objects, metadata_data):
             key = (datafile.application_id, datafile.partition_key)
             app = key_to_application_map[key]
-            # An app is built once per run or resume, each writing a metadata file. They hold the
-            # same pointers, so keep the first one seen.
-            if app.metadata_file_pointer is None:
-                app.metadata_file_pointer = datafile.path
+            app.metadata_file_pointer = datafile.path
             # Tags are the union over every build, so each file only adds rows
             tags_to_save.extend(
                 ApplicationTag(application=app, name=tag.name, value=tag.value, source=tag.source)

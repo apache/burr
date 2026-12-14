@@ -530,3 +530,60 @@ async def test_apps_route_filters_by_tags_on_the_s3_backend(indexed, monkeypatch
     assert [(a["app_id"], a["tags"]) for a in apps] == [
         ("prod-v3", {"env": ["prod"], "prompt": ["v3"]})
     ]
+
+
+@pytest.mark.parametrize(
+    "prefix, upper",
+    [
+        ("ab", "ac"),
+        ("a\U0010ffff", "b"),
+        ("a\U0010ffff\U0010ffff", "b"),
+        ("\U0010ffff", None),
+        ("", None),
+    ],
+)
+def test_prefix_upper_bound(prefix, upper):
+    from burr.tracking.server.s3.backend import _prefix_upper_bound
+
+    assert _prefix_upper_bound(prefix) == upper
+
+
+@pytest.mark.asyncio
+async def test_s3_prefix_filter_matches_values_with_the_highest_code_point(indexer, project, s3):
+    # Every value starting with the prefix matches, as with str.startswith locally
+    top = "\U0010ffff"
+    values = {
+        "in": "ab",
+        "top": "ab" + top,
+        "toptop": "ab" + top + top,
+        "next": "ac",
+        "lower": "aa",
+    }
+    for app_id, value in values.items():
+        key = _key(app_id, "metadata.json")
+        s3.put(key, _metadata({"v": value}), _POINTERS)
+        await _index(indexer, project, key)
+    assert (await _s3_list(indexer, "v:ab*"))[0] == {"in", "top", "toptop"}
+    assert (await _s3_list(indexer, f"v:ab{top}*"))[0] == {"top", "toptop"}
+    assert (await _s3_list(indexer, f"v:{top}*"))[0] == set()
+    # a prefix of only the highest code point has no upper bound, and still matches
+    key = _key("all-top", "metadata.json")
+    s3.put(key, _metadata({"v": top + "x"}), _POINTERS)
+    await _index(indexer, project, key)
+    assert (await _s3_list(indexer, f"v:{top}*"))[0] == {"all-top"}
+
+
+@pytest.mark.asyncio
+async def test_s3_listing_orders_apps_written_at_the_same_time_newest_created_first(
+    indexer, project, s3
+):
+    from burr.tracking.server.s3.models import Application
+
+    keys = [_key(f"app{i}", "metadata.json", minute=f"0{i}:00.000000+00:00") for i in range(4)]
+    for key in keys:
+        s3.put(key, _metadata({}), _POINTERS)
+    await _index(indexer, project, *keys)
+    await Application.all().update(updated_at=NOW)  # a tie on the time
+    apps, _ = await indexer.list_apps(None, "my-project", None)
+    ids = {a.name: a.id for a in await Application.all()}
+    assert [a.app_id for a in apps] == sorted(ids, key=ids.get, reverse=True)
