@@ -84,7 +84,8 @@ export class DefaultService {
    *
    * :param request: FastAPI request
    * :param project_id: project name
-   * :param tag: tag filters, each written as ``name:value``. An app is listed if it has all of them.
+   * :param tag: tag filters, each ``name:value``, ``name:*`` (has the tag) or ``name:prefix*``.
+   * An app is listed if it matches all of them.
    * :return: a list of projects visible by the user
    * @param projectId
    * @param partitionKey
