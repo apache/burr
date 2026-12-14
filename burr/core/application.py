@@ -23,6 +23,7 @@ import functools
 import inspect
 import logging
 import pprint
+import sys
 import uuid
 from concurrent.futures import Executor, ThreadPoolExecutor
 from contextlib import AbstractContextManager
@@ -158,6 +159,14 @@ def _remap_dunder_parameters(
     return inputs
 
 
+def _remap_injected_inputs(method: Callable, inputs: Dict[str, Any]) -> Dict[str, Any]:
+    """Remaps the framework-injected ``__context``/``__tracer`` inputs to the name-mangled
+    parameter names a class-based action's method may use. See ``_remap_dunder_parameters``."""
+    if "__context" in inputs or "__tracer" in inputs:
+        return _remap_dunder_parameters(method, inputs, ["__context", "__tracer"])
+    return inputs
+
+
 def _run_function(function: Function, state: State, inputs: Dict[str, Any], name: str) -> dict:
     """Runs a function, returning the result of running the function.
     Note this restricts the keys in the state to only those that the
@@ -176,9 +185,7 @@ def _run_function(function: Function, state: State, inputs: Dict[str, Any], name
         )
     state_to_use = state.subset(*function.reads)
     function.validate_inputs(inputs)
-    if "__context" in inputs or "__tracer" in inputs:
-        # potentially need to remap the __context & __tracer variables
-        inputs = _remap_dunder_parameters(function.run, inputs, ["__context", "__tracer"])
+    inputs = _remap_injected_inputs(function.run, inputs)
     result = function.run(state_to_use, **inputs)
     _validate_result(result, name)
     return result
@@ -191,6 +198,7 @@ async def _arun_function(
     Async version of the above."""
     state_to_use = state.subset(*function.reads)
     function.validate_inputs(inputs)
+    inputs = _remap_injected_inputs(function.run, inputs)
     result = await function.run(state_to_use, **inputs)
     _validate_result(result, name)
     return result
@@ -311,6 +319,7 @@ def _run_single_step_action(
     """
     # TODO -- guard all reads/writes with a subset of the state
     action.validate_inputs(inputs)
+    # TODO: __context/__tracer are not remapped here (see _remap_injected_inputs).
     result, new_state = _adjust_single_step_output(
         action.run_and_update(state, **inputs), action.name, action.schema
     )
@@ -318,6 +327,44 @@ def _run_single_step_action(
     out = result, _state_update(state, new_state)
     _validate_reducer_writes(action, new_state, action.name)
     return out
+
+
+def _close_action_generator(
+    generator: Generator, action_name: str, in_flight: Optional[BaseException]
+) -> None:
+    """Closes an action's generator so its cleanup runs now (early close, or an error), rather than
+    at garbage collection. A cleanup error must not replace an error that is already propagating:
+    that cleanup error is logged instead."""
+    if in_flight is None or isinstance(in_flight, GeneratorExit):
+        generator.close()
+        return
+    try:
+        generator.close()
+    except Exception:
+        logger.warning(
+            "Cleanup of streaming action '%s' raised while handling %r",
+            action_name,
+            in_flight,
+            exc_info=True,
+        )
+
+
+async def _aclose_action_generator(
+    generator: AsyncGenerator, action_name: str, in_flight: Optional[BaseException]
+) -> None:
+    """Async version of :py:func:`_close_action_generator`."""
+    if in_flight is None or isinstance(in_flight, GeneratorExit):
+        await generator.aclose()
+        return
+    try:
+        await generator.aclose()
+    except Exception:
+        logger.warning(
+            "Cleanup of streaming action '%s' raised while handling %r",
+            action_name,
+            in_flight,
+            exc_info=True,
+        )
 
 
 def _run_single_step_streaming_action(
@@ -334,6 +381,7 @@ def _run_single_step_streaming_action(
     action.validate_inputs(inputs)
     stream_initialize_time = system.now()
     first_stream_start_time = None
+    # TODO: __context/__tracer are not remapped here (see _remap_injected_inputs).
     generator = action.stream_run_and_update(state, **inputs)
     result = None
     state_update = None
@@ -378,6 +426,8 @@ def _run_single_step_streaming_action(
             e,
             exc_info=True,
         )
+    finally:
+        _close_action_generator(generator, action.name, sys.exc_info()[1])
 
     if state_update is None:
         raise ValueError(
@@ -402,6 +452,7 @@ async def _arun_single_step_streaming_action(
     action.validate_inputs(inputs)
     stream_initialize_time = system.now()
     first_stream_start_time = None
+    # TODO: __context/__tracer are not remapped here (see _remap_injected_inputs).
     generator = action.stream_run_and_update(state, **inputs)
     result = None
     state_update = None
@@ -446,6 +497,8 @@ async def _arun_single_step_streaming_action(
             e,
             exc_info=True,
         )
+    finally:
+        await _aclose_action_generator(generator, action.name, sys.exc_info()[1])
 
     if state_update is None:
         raise ValueError(
@@ -477,7 +530,7 @@ def _run_multi_step_streaming_action(
     """
     action.validate_inputs(inputs)
     stream_initialize_time = system.now()
-    generator = action.stream_run(state, **inputs)
+    generator = action.stream_run(state, **_remap_injected_inputs(action.stream_run, inputs))
     result = None
     first_stream_start_time = None
     count = 0
@@ -517,6 +570,8 @@ def _run_multi_step_streaming_action(
             e,
             exc_info=True,
         )
+    finally:
+        _close_action_generator(generator, action.name, sys.exc_info()[1])
     state_update = _run_reducer(action, state, result, action.name)
     _validate_result(result, action.name, action.schema)
     _validate_reducer_writes(action, state_update, action.name)
@@ -535,7 +590,7 @@ async def _arun_multi_step_streaming_action(
     """Runs a multi-step streaming action in async. See the synchronous version for more details."""
     action.validate_inputs(inputs)
     stream_initialize_time = system.now()
-    generator = action.stream_run(state, **inputs)
+    generator = action.stream_run(state, **_remap_injected_inputs(action.stream_run, inputs))
     result = None
     first_stream_start_time = None
     count = 0
@@ -575,6 +630,8 @@ async def _arun_multi_step_streaming_action(
             e,
             exc_info=True,
         )
+    finally:
+        await _aclose_action_generator(generator, action.name, sys.exc_info()[1])
     state_update = _run_reducer(action, state, result, action.name)
     _validate_result(result, action.name, action.schema)
     _validate_reducer_writes(action, state_update, action.name)
@@ -587,6 +644,7 @@ async def _arun_single_step_action(
     """Runs a single step action in async. See the synchronous version for more details."""
     state_to_use = state
     action.validate_inputs(inputs)
+    # TODO: __context/__tracer are not remapped here (see _remap_injected_inputs).
     result, new_state = _adjust_single_step_output(
         await action.run_and_update(state_to_use, **inputs), action.name, action.schema
     )
@@ -1428,7 +1486,8 @@ class Application(Generic[ApplicationStateType]):
 
         The :py:class:`StreamingResultContainer <burr.core.action.StreamingResultContainer>` is meant as a convenience -- specifically this allows for
         hooks, callbacks, etc... so you can take the control flow and still have state updated afterwards. Hooks/state update will be called after an exception
-        is thrown during streaming, or the stream is completed. Note that it is undefined behavior to attempt to execute another action while a stream is in progress.
+        is thrown during streaming, the stream is completed, or the stream is closed early (``container.close()``), in which case the
+        step is reported as failed. Note that it is undefined behavior to attempt to execute another action while a stream is in progress.
 
 
         To see how this works, let's take the following action (simplified as a single-node workflow) as an example:
@@ -1503,40 +1562,44 @@ class Application(Generic[ApplicationStateType]):
         self.validate_correct_async_use()
         call_execute_method_wrapper = _call_execute_method_pre_post(ExecuteMethod.stream_result)
         call_execute_method_wrapper.call_pre(self)
-        halt_before, halt_after, inputs = self._process_control_flow_params(
-            halt_before, halt_after, inputs
-        )
-        self._validate_halt_conditions(halt_before, halt_after)
-        next_action = self.get_next_action()
-        if next_action is None:
-            raise ValueError(
-                f"Cannot stream result -- no next action found! Prior action was: {self._state[PRIOR_STEP]}"
+        try:
+            halt_before, halt_after, inputs = self._process_control_flow_params(
+                halt_before, halt_after, inputs
             )
-        if next_action.name not in halt_after:
-            # fast forward until we get to the action
-            # run already handles incrementing sequence IDs, nothing to worry about here
-            next_action, results, state = self.run(
-                halt_before=halt_after + halt_before, inputs=inputs
-            )
-            # In this case, we are ready to halt and return an empty generator
-            # The results will be None, and the state will be the final state
-            # For context, this is specifically for the case in which you want to have
-            # multiple terminal points with a unified API, where some are streaming, and some are not.
-            if next_action.name in halt_before and next_action.name not in halt_after:
-                call_execute_method_wrapper.call_post(self, None)
-                return next_action, StreamingResultContainer.pass_through(
-                    results=results, final_state=state
+            self._validate_halt_conditions(halt_before, halt_after)
+            next_action = self.get_next_action()
+            if next_action is None:
+                raise ValueError(
+                    f"Cannot stream result -- no next action found! Prior action was: {self._state[PRIOR_STEP]}"
                 )
-        self._increment_sequence_id()
-        self._adapter_set.call_all_lifecycle_hooks_sync(
-            "pre_run_step",
-            action=next_action,
-            state=self._state,
-            inputs=inputs,
-            sequence_id=self.sequence_id,
-            app_id=self._uid,
-            partition_key=self._partition_key,
-        )
+            if next_action.name not in halt_after:
+                # fast forward until we get to the action
+                # run already handles incrementing sequence IDs, nothing to worry about here
+                next_action, results, state = self.run(
+                    halt_before=halt_after + halt_before, inputs=inputs
+                )
+                # In this case, we are ready to halt and return an empty generator
+                # The results will be None, and the state will be the final state
+                # For context, this is specifically for the case in which you want to have
+                # multiple terminal points with a unified API, where some are streaming, and some are not.
+                if next_action.name in halt_before and next_action.name not in halt_after:
+                    call_execute_method_wrapper.call_post(self, None)
+                    return next_action, StreamingResultContainer.pass_through(
+                        results=results, final_state=state
+                    )
+            self._increment_sequence_id()
+            self._adapter_set.call_all_lifecycle_hooks_sync(
+                "pre_run_step",
+                action=next_action,
+                state=self._state,
+                inputs=inputs,
+                sequence_id=self.sequence_id,
+                app_id=self._uid,
+                partition_key=self._partition_key,
+            )
+        except Exception as e:
+            call_execute_method_wrapper.call_post(self, e)
+            raise
 
         # we need to track if there's any exceptions that occur during this
         try:
@@ -1551,7 +1614,7 @@ class Application(Generic[ApplicationStateType]):
             def callback(
                 result: Optional[dict],
                 state: State[ApplicationStateType],
-                exc: Optional[Exception] = None,
+                exc: Optional[BaseException] = None,
             ):
                 self._adapter_set.call_all_lifecycle_hooks_sync(
                     "post_run_step",
@@ -1679,7 +1742,8 @@ class Application(Generic[ApplicationStateType]):
 
         The :py:class:`AsyncStreamingResultContainer <burr.core.action.AsyncStreamingResultContainer>` is meant as a convenience -- specifically this allows for
         hooks, callbacks, etc... so you can take the control flow and still have state updated afterwards. Hooks/state update will be called after an exception
-        is thrown during streaming, or the stream is completed. Note that it is undefined behavior to attempt to execute another action while a stream is in progress.
+        is thrown during streaming, the stream is completed, or the stream is closed early (``await container.aclose()``, or the
+        task is cancelled), in which case the step is reported as failed. Note that it is undefined behavior to attempt to execute another action while a stream is in progress.
 
 
         To see how this works, let's take the following action (simplified as a single-node workflow) as an example:
@@ -1756,40 +1820,44 @@ class Application(Generic[ApplicationStateType]):
         """
         call_execute_method_wrapper = _call_execute_method_pre_post(ExecuteMethod.stream_result)
         await call_execute_method_wrapper.acall_pre(self)
-        halt_before, halt_after, inputs = self._process_control_flow_params(
-            halt_before, halt_after, inputs
-        )
-        self._validate_halt_conditions(halt_before, halt_after)
-        next_action = self.get_next_action()
-        if next_action is None:
-            raise ValueError(
-                f"Cannot stream result -- no next action found! Prior action was: {self._state[PRIOR_STEP]}"
+        try:
+            halt_before, halt_after, inputs = self._process_control_flow_params(
+                halt_before, halt_after, inputs
             )
-        if next_action.name not in halt_after:
-            # fast forward until we get to the action
-            # run already handles incrementing sequence IDs, nothing to worry about here
-            next_action, results, state = await self.arun(
-                halt_before=halt_after + halt_before, inputs=inputs
-            )
-            # In this case, we are ready to halt and return an empty generator
-            # The results will be None, and the state will be the final state
-            # For context, this is specifically for the case in which you want to have
-            # multiple terminal points with a unified API, where some are streaming, and some are not.
-            if next_action.name in halt_before and next_action.name not in halt_after:
-                await call_execute_method_wrapper.acall_post(self, None)
-                return next_action, AsyncStreamingResultContainer.pass_through(
-                    results=results, final_state=state
+            self._validate_halt_conditions(halt_before, halt_after)
+            next_action = self.get_next_action()
+            if next_action is None:
+                raise ValueError(
+                    f"Cannot stream result -- no next action found! Prior action was: {self._state[PRIOR_STEP]}"
                 )
-        self._increment_sequence_id()
-        await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
-            "pre_run_step",
-            action=next_action,
-            state=self._state,
-            inputs=inputs,
-            sequence_id=self.sequence_id,
-            app_id=self._uid,
-            partition_key=self._partition_key,
-        )
+            if next_action.name not in halt_after:
+                # fast forward until we get to the action
+                # run already handles incrementing sequence IDs, nothing to worry about here
+                next_action, results, state = await self.arun(
+                    halt_before=halt_after + halt_before, inputs=inputs
+                )
+                # In this case, we are ready to halt and return an empty generator
+                # The results will be None, and the state will be the final state
+                # For context, this is specifically for the case in which you want to have
+                # multiple terminal points with a unified API, where some are streaming, and some are not.
+                if next_action.name in halt_before and next_action.name not in halt_after:
+                    await call_execute_method_wrapper.acall_post(self, None)
+                    return next_action, AsyncStreamingResultContainer.pass_through(
+                        results=results, final_state=state
+                    )
+            self._increment_sequence_id()
+            await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
+                "pre_run_step",
+                action=next_action,
+                state=self._state,
+                inputs=inputs,
+                sequence_id=self.sequence_id,
+                app_id=self._uid,
+                partition_key=self._partition_key,
+            )
+        except Exception as e:
+            await call_execute_method_wrapper.acall_post(self, e)
+            raise
         try:
 
             def process_result(
@@ -1802,7 +1870,7 @@ class Application(Generic[ApplicationStateType]):
             async def callback(
                 result: Optional[dict],
                 state: State[ApplicationStateType],
-                exc: Optional[Exception] = None,
+                exc: Optional[BaseException] = None,
             ):
                 await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
                     "post_run_step",
@@ -1956,7 +2024,12 @@ class Application(Generic[ApplicationStateType]):
             _, streaming_result = self.stream_result(
                 halt_after=[next_action.name], halt_before=None, inputs=inputs
             )
-            yield next_action, streaming_result
+            try:
+                yield next_action, streaming_result
+            except GeneratorExit:
+                # The caller closed us mid-action: unwind it rather than leaving it to GC.
+                streaming_result.close()
+                raise
             # We need to ensure it's fully exhausted before going to the next action
             streaming_result.get()
             if self._should_halt_iterate(halt_before, halt_after, next_action):
@@ -1993,7 +2066,12 @@ class Application(Generic[ApplicationStateType]):
             _, streaming_result = await self.astream_result(  # Use astream_result
                 halt_after=[next_action.name], halt_before=None, inputs=inputs
             )
-            yield next_action, streaming_result
+            try:
+                yield next_action, streaming_result
+            except GeneratorExit:
+                # The caller closed us mid-action: unwind it rather than leaving it to GC.
+                await streaming_result.aclose()
+                raise
             # We need to ensure it's fully exhausted before going to the next action
             await streaming_result.get()  # await the get call
             if self._should_halt_iterate(halt_before, halt_after, next_action):
@@ -2659,7 +2737,9 @@ class ApplicationBuilder(Generic[StateType]):
             self.state = self.state.update(**self.default_state)
             self.sequence_id = None  # has to start at None
         else:
-            self.loaded_from_fork = True
+            # Only a fork has a parent application. Resuming the same app_id is not a fork, and
+            # a parent pointer without an app_id breaks the trackers that record it.
+            self.loaded_from_fork = self.fork_from_app_id is not None
             if load_result["state"] is None:
                 raise ValueError(
                     BASE_ERROR_MESSAGE
@@ -2747,6 +2827,20 @@ class ApplicationBuilder(Generic[StateType]):
             )
         return self.graph_builder.build()
 
+    def _validate_graph(self):
+        """Validates the graph against the state a fresh run starts with. This runs before any
+        persisted state is loaded, so the result does not depend on what has been saved."""
+        initial_state_keys = set(self.state.keys())
+        if self.default_state is not None:
+            initial_state_keys.update(self.default_state.keys())
+        problems = self._get_built_graph().validate(initial_state_keys)
+        if problems:
+            raise ValueError(
+                BASE_ERROR_MESSAGE
+                + "Graph validation failed:\n"
+                + "\n".join(f"  - {problem}" for problem in problems)
+            )
+
     def _build_common(self) -> Application:
         graph = self._get_built_graph()
         _validate_start(self.start, {action.name for action in graph.actions})
@@ -2787,7 +2881,7 @@ class ApplicationBuilder(Generic[StateType]):
             state_initializer=self.state_initializer,
         )
 
-    def build(self) -> Application[StateType]:
+    def build(self, validate: bool = False) -> Application[StateType]:
         """Builds the application for synchronous runs.
 
         We support both synchronous and asynchronous applications. In case you are using state initializers
@@ -2812,11 +2906,15 @@ class ApplicationBuilder(Generic[StateType]):
         app async. However, we strongly encourage to switch to async persisters if you are running
         an async application.
 
+        :param validate: Whether to check the graph for state keys that are read but never written
+            or provided by the initial state. See :py:meth:`Graph.validate <burr.core.graph.Graph.validate>`.
         :return: The application object.
         """
         _validate_app_id(self.app_id)
         if self.state is None:
             self.state = State()
+        if validate:
+            self._validate_graph()
 
         if self.state_persister:
             self._set_sync_state_persister()  # this is used to save the state during application run
@@ -2826,7 +2924,7 @@ class ApplicationBuilder(Generic[StateType]):
 
         return self._build_common()
 
-    async def abuild(self) -> Application[StateType]:
+    async def abuild(self, validate: bool = False) -> Application[StateType]:
         """Builds the application for asynchronous runs.
 
         We support both synchronous and asynchronous applications. To save/load in an asynchronous
@@ -2855,6 +2953,8 @@ class ApplicationBuilder(Generic[StateType]):
             | Async and Async                         |  ✅      |
             +-----------------------------------------+----------+
 
+        :param validate: Whether to check the graph for state keys that are read but never written
+            or provided by the initial state. See :py:meth:`Graph.validate <burr.core.graph.Graph.validate>`.
         :return: The application object.
         """
         self._is_async = True
@@ -2862,6 +2962,8 @@ class ApplicationBuilder(Generic[StateType]):
         _validate_app_id(self.app_id)
         if self.state is None:
             self.state = State()
+        if validate:
+            self._validate_graph()
 
         if self.state_persister:
             await self._set_async_state_persister()  # this is used to save the state during application run

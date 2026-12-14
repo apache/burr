@@ -19,6 +19,7 @@ import os
 import pickle
 
 import pytest
+import redis
 
 from burr.core import state
 from burr.integrations.persisters.b_redis import (
@@ -29,6 +30,20 @@ from burr.integrations.persisters.b_redis import (
 
 if not os.environ.get("BURR_CI_INTEGRATION_TESTS") == "true":
     pytest.skip("Skipping integration tests", allow_module_level=True)
+
+
+@pytest.fixture(autouse=True)
+def delete_keys_written_by_test():
+    """save() rejects a key that already exists, so leftover keys would fail the next run.
+    Only keys the test created are deleted -- db 0 is Redis' default, so it may hold other data."""
+    clients = [redis.Redis(host="localhost", port=6379, db=db) for db in (0, 1)]
+    keys_before = [set(client.scan_iter()) for client in clients]
+    yield
+    for client, before in zip(clients, keys_before):
+        created = set(client.scan_iter()) - before
+        if created:
+            client.delete(*created)
+        client.close()
 
 
 @pytest.fixture
@@ -49,6 +64,25 @@ def test_save_and_load_state(redis_persister):
     redis_persister.save("pk", "app_id", 1, "pos", state.State({"a": 1, "b": 2}), "completed")
     data = redis_persister.load("pk", "app_id", 1)
     assert data["state"].get_all() == {"a": 1, "b": 2}
+
+
+def test_save_and_load_with_default_partition_key(redis_persister):
+    """An application without a partition key saves and loads with partition_key=None."""
+    redis_persister.save(None, "no_pk_app", 1, "pos", state.State({"a": 1}), "completed")
+    data = redis_persister.load(None, "no_pk_app")
+    assert data["state"].get_all() == {"a": 1}
+    # None is stored under the default partition key, so it reads back as "" as well
+    assert data["partition_key"] == ""
+    assert redis_persister.load("", "no_pk_app")["sequence_id"] == 1
+    assert "no_pk_app" in redis_persister.list_app_ids(None)
+
+
+def test_save_and_load_with_default_partition_key_with_ns(redis_persister_with_ns):
+    """An application without a partition key saves and loads with partition_key=None."""
+    redis_persister_with_ns.save(None, "no_pk_app", 1, "pos", state.State({"a": 1}), "completed")
+    data = redis_persister_with_ns.load(None, "no_pk_app")
+    assert data["state"].get_all() == {"a": 1}
+    assert "no_pk_app" in redis_persister_with_ns.list_app_ids(None)
 
 
 def test_list_app_ids(redis_persister):
@@ -134,6 +168,16 @@ async def test_async_save_and_load_state(async_redis_persister):
     )
     data = await async_redis_persister.load("pk", "app_id", 1)
     assert data["state"].get_all() == {"a": 1, "b": 2}
+
+
+async def test_async_save_and_load_with_default_partition_key(async_redis_persister):
+    """An application without a partition key saves and loads with partition_key=None."""
+    await async_redis_persister.save(
+        None, "no_pk_app", 1, "pos", state.State({"a": 1}), "completed"
+    )
+    data = await async_redis_persister.load(None, "no_pk_app")
+    assert data["state"].get_all() == {"a": 1}
+    assert "no_pk_app" in await async_redis_persister.list_app_ids(None)
 
 
 async def test_async_list_app_ids(async_redis_persister):
