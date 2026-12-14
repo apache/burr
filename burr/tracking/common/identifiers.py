@@ -31,6 +31,13 @@ from burr import system
 # other.
 IDENTIFIER_PATTERN = re.compile(r"[^/\\\x00-\x1f\x7f]+")
 MAX_IDENTIFIER_LENGTH = 255
+_WINDOWS_INVALID_CHARACTERS = frozenset('<>:"|?*')
+_URL_SIGNIFICANT_CHARACTERS = frozenset("#?%")
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{number}" for number in range(1, 10)}
+    | {f"LPT{number}" for number in range(1, 10)}
+)
 
 
 class InvalidIdentifier(ValueError):
@@ -48,9 +55,11 @@ def validate_identifier(value: str, what: str, *, on_windows: Optional[bool] = N
 
     The rule: a non-empty string of at most 255 characters that is not the special directory
     name ``.`` or ``..`` and contains no ``/``, ``\\``, NUL or other control character. On
-    Windows ``:`` is also refused, as it is a drive/stream separator there. Everything else --
-    spaces, ``@``, dots, unicode letters -- is an ordinary filename character and is accepted,
-    so ids such as ``user@example.com`` or ``chat session 1`` keep working.
+    Windows-invalid punctuation, reserved device names, and trailing spaces or dots are also
+    refused on Windows. Everything else -- spaces, ``@``, dots, unicode letters -- is an
+    ordinary filename character and is accepted, so ids such as ``user@example.com`` or
+    ``chat session 1`` keep working. Project names additionally reject ``#``, ``?`` and
+    ``%`` because they are embedded in tracking UI URLs.
 
     :param value: the identifier to check
     :param what: short label for the error message, e.g. ``"app_id"`` or ``"project"``
@@ -75,8 +84,28 @@ def validate_identifier(value: str, what: str, *, on_windows: Optional[bool] = N
             f"{what} must be a single path segment: it may not contain '/', '\\' or control "
             f"characters, got {value!r}"
         )
-    if on_windows and ":" in value:
-        raise InvalidIdentifier(f"{what} may not contain ':' on Windows, got {value!r}")
+    if what in {"project", "project_id"}:
+        url_significant_characters = sorted(set(value) & _URL_SIGNIFICANT_CHARACTERS)
+        if url_significant_characters:
+            raise InvalidIdentifier(
+                f"{what} may not contain URL-significant characters "
+                f"{url_significant_characters!r}, got {value!r}"
+            )
+    if on_windows:
+        invalid_characters = sorted(set(value) & _WINDOWS_INVALID_CHARACTERS)
+        if invalid_characters:
+            raise InvalidIdentifier(
+                f"{what} may not contain {invalid_characters!r} on Windows, got {value!r}"
+            )
+        if value.endswith((" ", ".")):
+            raise InvalidIdentifier(
+                f"{what} may not end with a space or dot on Windows, got {value!r}"
+            )
+        device_name = value.split(".", 1)[0].upper()
+        if device_name in _WINDOWS_RESERVED_NAMES:
+            raise InvalidIdentifier(
+                f"{what} may not use reserved Windows device name {device_name!r}, got {value!r}"
+            )
     return value
 
 
