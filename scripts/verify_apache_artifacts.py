@@ -995,7 +995,7 @@ def verify_reproducible_build(
     # has exactly one sdist; comparing only [0] would hide a bad second file.
     if len(release_artifacts["sdist"]) > 1:
         summary.fail(
-            "Rebuilt sdist checksum",
+            "Release sdist",
             f"expected exactly one release sdist, found {len(release_artifacts['sdist'])}",
         )
         return False

@@ -505,7 +505,9 @@ def test_verify_reproducible_build_rejects_multiple_release_sdists_before_build(
 
     assert verify.verify_reproducible_build(str(artifacts), summary) is False
     assert any(
-        result.status == verify.FAIL and "exactly one release sdist" in result.details
+        result.name == "Release sdist"
+        and result.status == verify.FAIL
+        and "exactly one release sdist" in result.details
         for result in summary.results
     )
 
