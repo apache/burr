@@ -15,9 +15,10 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""The S3 tracker doesn't store application tags yet, so it says so instead of dropping them."""
+"""The S3 tracker stores application tags in the body of each metadata.json it writes."""
 
 import importlib
+import json
 import sys
 import types
 from unittest.mock import MagicMock
@@ -56,19 +57,55 @@ def _create(tracker, **kwargs):
     )
 
 
-def test_s3_tracker_warns_that_it_does_not_store_tags(s3_tracker, caplog):
+def _metadata_upload(tracker):
+    """The (path, model, S3 object metadata) of the last metadata.json uploaded."""
+    for call in reversed(tracker.log_object.call_args_list):
+        if call.args[-1] == "metadata.json":
+            return call.args, call.kwargs["data"], call.kwargs.get("metadata", {})
+    raise AssertionError("no metadata.json was uploaded")
+
+
+def test_s3_tracker_puts_tags_in_the_metadata_body(s3_tracker):
+    _create(s3_tracker, tags={"env": "prod", "prompt": "v3"})
+    _, model, _ = _metadata_upload(s3_tracker)
+    body = json.loads(model.model_dump_json())
+    assert [(t["name"], t["value"], t["source"]) for t in body["tags"]] == [
+        ("env", "prod", "tracker"),
+        ("prompt", "v3", "tracker"),
+    ]
+    assert all(t["at"] for t in body["tags"])
+    # the fields an older server reads are unchanged
+    assert body["type"] == "application_metadata"
+    assert body["partition_key"] is None
+
+
+def test_s3_tracker_keeps_tags_out_of_the_object_metadata(s3_tracker):
+    # S3 user metadata is capped at 2 KB, and tags can be far larger
+    _create(s3_tracker, tags={f"k{i}": "v" * 512 for i in range(64)})
+    _, _, object_metadata = _metadata_upload(s3_tracker)
+    assert "tags" not in object_metadata
+    assert len(json.dumps(object_metadata)) < 2048
+
+
+@pytest.mark.parametrize("tags", [None, {}])
+def test_s3_tracker_writes_an_empty_tag_list_without_tags(s3_tracker, tags):
+    _create(s3_tracker, **({} if tags is None else {"tags": tags}))
+    _, model, _ = _metadata_upload(s3_tracker)
+    assert json.loads(model.model_dump_json())["tags"] == []
+
+
+def test_s3_tracker_no_longer_warns_about_tags(s3_tracker, caplog):
     with caplog.at_level("WARNING", logger="burr.tracking.s3client"):
         _create(s3_tracker, tags={"env": "prod"})
-        _create(s3_tracker, tags={"env": "dev"})
-    warnings = [r for r in caplog.records if "does not store tags" in r.getMessage()]
-    # Once per tracker, not once per app: a busy service would otherwise log it for every run
-    assert len(warnings) == 1
-    # The app is still tracked
-    assert s3_tracker.log_object.call_count == 4  # graph.json + metadata.json, twice
-
-
-def test_s3_tracker_without_tags_does_not_warn(s3_tracker, caplog):
-    with caplog.at_level("WARNING", logger="burr.tracking.s3client"):
-        _create(s3_tracker)
-        _create(s3_tracker, tags={})
     assert "does not store tags" not in caplog.text
+    assert s3_tracker.log_object.call_count == 2  # graph.json + metadata.json
+
+
+def test_s3_metadata_body_is_readable_as_plain_metadata(s3_tracker):
+    # An older server, or anything parsing the body as ApplicationMetadataModel, ignores tags
+    from burr.tracking.common.models import ApplicationMetadataModel
+
+    _create(s3_tracker, tags={"env": "prod"})
+    _, model, _ = _metadata_upload(s3_tracker)
+    plain = ApplicationMetadataModel.model_validate_json(model.model_dump_json())
+    assert plain.type == "application_metadata"
