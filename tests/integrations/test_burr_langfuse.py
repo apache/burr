@@ -428,10 +428,12 @@ def test_langfuse_bridge_sets_trace_tags_on_the_root_span(span_capture):
     assert root.attributes["burr.app.tag.env"] == "prod"
 
 
-def test_langfuse_bridge_drops_trace_tags_over_200_characters(span_capture, caplog):
+def test_langfuse_bridge_drops_trace_tags_over_200_characters(span_capture, caplog, monkeypatch):
     # Langfuse drops a propagated value over 200 characters; Burr leaves those out of the trace
-    # tags (it still sets the full value as a burr.app.tag attribute) and says so once
+    # tags it sets itself (it still sets the full value as a burr.app.tag attribute) and says so.
+    # Without propagate_attributes (langfuse < 3.9), Burr's root-span tags are the only ones.
     exporter, tracer = span_capture
+    monkeypatch.setattr("burr.integrations.langfuse.propagate_attributes", None)
     bridge = LangfuseBridge(langfuse_client=Mock(), tracer=tracer)
     long_value = "v" * 300
     with caplog.at_level("WARNING", logger="burr.integrations.langfuse"):
@@ -441,4 +443,5 @@ def test_langfuse_bridge_drops_trace_tags_over_200_characters(span_capture, capl
     root = {span.name: span for span in exporter.get_finished_spans()}["run"]
     assert list(root.attributes["langfuse.trace.tags"]) == ["env:prod"]
     assert root.attributes["burr.app.tag.note"] == long_value
-    assert "note" in caplog.text and "200" in caplog.text
+    warnings = [r.getMessage() for r in caplog.records if r.name == "burr.integrations.langfuse"]
+    assert any("'note'" in w and "200" in w for w in warnings)

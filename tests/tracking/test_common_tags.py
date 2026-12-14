@@ -168,6 +168,14 @@ def test_read_tag_lines_empty():
     assert read_tag_lines("") == []
 
 
+def test_read_tag_lines_does_not_warn_about_blank_lines(caplog):
+    # A trailing newline, or a blank line left by hand, is not an unreadable line
+    text = '{"name": "env", "value": "dev"}\n\n   \n'
+    with caplog.at_level(logging.WARNING):
+        assert [(a.name, a.value) for a in read_tag_lines(text)] == [("env", "dev")]
+    assert caplog.text == ""
+
+
 # --- parse_tag_filter ---
 
 
@@ -245,6 +253,7 @@ TAGS = {"env": ["dev", "prod"], "prompt": ["v3.1"], "Team": ["Search"]}
         ("prompt:v3*", True),
         ("prompt:v3.1*", True),  # a prefix equal to the whole value matches
         ("prompt:v4*", False),
+        ("prompt:3*", False),  # a prefix, not a substring
         ("missing:v*", False),
         ("team:Search", False),  # names are case-sensitive
         ("Team:search", False),  # values are case-sensitive
