@@ -388,10 +388,10 @@ class LocalTrackingClient(
         application_path = self._application_directory(app_id)
         if not os.path.exists(self.storage_dir):
             logger.info(f"Creating storage directory: {self.storage_dir}")
-            os.makedirs(self.storage_dir)
+        os.makedirs(self.storage_dir, exist_ok=True)
         if not os.path.exists(application_path):
             logger.info(f"Creating application directory: {application_path}")
-            os.makedirs(application_path)
+        os.makedirs(application_path, exist_ok=True)
         return application_path
 
     def __setstate__(self, state):

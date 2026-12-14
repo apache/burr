@@ -735,10 +735,40 @@ def test_invalid_identifier_is_a_value_error():
         validate_identifier("..", "app_id")
 
 
-def test_validate_identifier_refuses_colon_on_windows():
-    assert validate_identifier("a:b", "app_id", on_windows=False) == "a:b"
-    with pytest.raises(ValueError):
-        validate_identifier("a:b", "app_id", on_windows=True)
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        "a<b",
+        "a>b",
+        "a:b",
+        'a"b',
+        "a|b",
+        "a?b",
+        "a*b",
+        "trailing ",
+        "trailing.",
+        "CON",
+        "con.txt",
+        "NUL",
+        "COM1",
+        "com9.log",
+        "LPT1",
+        "lpt9.txt",
+    ],
+)
+def test_validate_identifier_rejects_windows_invalid_names(identifier):
+    assert validate_identifier(identifier, "app_id", on_windows=False) == identifier
+    with pytest.raises(InvalidIdentifier):
+        validate_identifier(identifier, "app_id", on_windows=True)
+
+
+@pytest.mark.parametrize("identifier", ["project#fragment", "project?query", "project%20name"])
+def test_validate_identifier_rejects_url_significant_project_characters(identifier):
+    assert validate_identifier(identifier, "app_id", on_windows=False) == identifier
+    with pytest.raises(InvalidIdentifier):
+        validate_identifier(identifier, "project", on_windows=False)
+    with pytest.raises(InvalidIdentifier):
+        validate_identifier(identifier, "project_id", on_windows=False)
 
 
 def test_join_within_keeps_paths_inside_base(tmp_path):
@@ -779,6 +809,23 @@ def test_builder_accepts_uuid_and_simple_app_ids(tmpdir):
         app.run(halt_after=["result"])
         log_path = os.path.join(log_dir, project_name, app_id, LocalTrackingClient.LOG_FILENAME)
         assert os.path.exists(log_path)
+
+
+def test_concurrent_builds_create_shared_directories_safely(tmpdir):
+    project_name = "test_concurrent_builds"
+    log_dir = str(tmpdir)
+
+    async def build_application(app_id: str):
+        return await asyncio.to_thread(sample_application, project_name, log_dir, app_id)
+
+    async def build_all():
+        return await asyncio.gather(*(build_application(f"app-{index}") for index in range(16)))
+
+    apps = asyncio.run(build_all())
+    assert len(apps) == 16
+    assert all(
+        os.path.isdir(os.path.join(log_dir, project_name, f"app-{index}")) for index in range(16)
+    )
 
 
 def test_builder_rejects_fork_parent_app_id_that_leaves_storage_dir(tmpdir):
