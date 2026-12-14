@@ -646,7 +646,11 @@ class SQLiteS3Backend(
     async def lifespan(self, app: FastAPI):
         if not os.path.exists(dirname := os.path.dirname(settings.DB_PATH)):
             os.mkdir(dirname)
-        async with RegisterTortoise(app, config=settings.TORTOISE_ORM, add_exception_handlers=True):
+        # Creates only the tables that are missing, so a database from an older version (for
+        # example, a downloaded snapshot) gets new tables, such as the one for tags
+        async with RegisterTortoise(
+            app, config=settings.TORTOISE_ORM, add_exception_handlers=True, generate_schemas=True
+        ):
             yield
 
     async def list_projects(self, request: fastapi.Request) -> Sequence[schema.Project]:
