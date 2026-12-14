@@ -22,7 +22,7 @@ import json
 import os.path
 import sys
 from datetime import datetime
-from typing import Any, AsyncIterator, Dict, Optional, Sequence, Tuple, Type, TypeVar
+from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple, Type, TypeVar
 
 import aiofiles
 import aiofiles.os as aiofilesos
@@ -480,7 +480,7 @@ class LocalBackend(BackendBase, AnnotationsBackendMixin, TagsBackendMixin):
                 return models.ApplicationMetadataModel.parse_obj(safe_json_load(raw))
         return models.ApplicationMetadataModel()
 
-    async def _load_tags(self, app_path: str, app_id: str) -> Dict[str, list]:
+    async def _load_tags(self, app_path: str, app_id: str) -> Dict[str, List[str]]:
         tags_path = os.path.join(app_path, TAGS_FILENAME)
         if not os.path.exists(tags_path):
             return {}
