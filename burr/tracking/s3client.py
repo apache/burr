@@ -36,7 +36,6 @@ from burr.integrations.base import require_plugin
 from burr.tracking.base import SyncTrackingClient
 from burr.tracking.client import StateKey, StreamState
 from burr.tracking.common.models import (
-    ApplicationMetadataModel,
     ApplicationModel,
     AttributeModel,
     BeginEntryModel,
@@ -47,7 +46,10 @@ from burr.tracking.common.models import (
     FirstItemStreamModel,
     InitializeStreamModel,
     PointerModel,
+    S3ApplicationMetadataModel,
+    TagAssertionModel,
 )
+from burr.tracking.common.tags import TagAssertion
 from burr.visibility import ActionSpan
 
 logger = logging.getLogger(__name__)
@@ -200,7 +202,6 @@ class S3TrackingClient(SyncTrackingClient):
         self.max_batch_size = 10000  # rather large batch size -- why not? It'll flush every 5 seconds otherwise and we don't want to spam s3 with files
         self.initialized = False
         self.running = True
-        self._warned_about_tags = False
         self.init()
         self.stream_state: Dict[StateKey, StreamState] = dict()
 
@@ -323,25 +324,23 @@ class S3TrackingClient(SyncTrackingClient):
         application_graph: "ApplicationGraph",
         parent_pointer: Optional[burr_types.ParentPointer],
         spawning_parent_pointer: Optional[burr_types.ParentPointer],
+        tags: Optional[Dict[str, str]] = None,
         **future_kwargs: Any,
     ):
-        if future_kwargs.get("tags") and not self._warned_about_tags:
-            # TODO -- store tags once the S3 backend's index has a column for them
-            logger.warning(
-                "The S3 tracker does not store tags yet, so the tags set with "
-                "ApplicationBuilder.with_tags() are not saved and can't be filtered on. "
-                "Only the local tracker stores them for now."
-            )
-            self._warned_about_tags = True
         graph = ApplicationModel.from_application_graph(
             application_graph,
         )
         graph_path = [str_partition_key(partition_key), app_id, "graph.json"]
         self.log_object(*graph_path, data=graph)
-        metadata = ApplicationMetadataModel(
+        # The tags go in the body, not the S3 object metadata, which is capped at 2 KB
+        metadata = S3ApplicationMetadataModel(
             partition_key=partition_key,
             parent_pointer=PointerModel.from_pointer(parent_pointer),
             spawning_parent_pointer=PointerModel.from_pointer(spawning_parent_pointer),
+            tags=[
+                TagAssertionModel(**TagAssertion(name=name, value=value).to_dict())
+                for name, value in (tags or {}).items()
+            ],
         )
         metadata_path = [str_partition_key(partition_key), app_id, "metadata.json"]
         # we put these here to allow for quicker retrieval on the server side

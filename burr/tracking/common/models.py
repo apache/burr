@@ -150,6 +150,23 @@ class ApplicationMetadataModel(IdentifyingModel):
     type: str = "application_metadata"
 
 
+class TagAssertionModel(pydantic.BaseModel):
+    """A tag assertion, as stored in an S3 ``metadata.json`` body (see
+    :class:`burr.tracking.common.tags.TagAssertion`)."""
+
+    name: str
+    value: str
+    source: str = "tracker"
+    at: Optional[str] = None
+
+
+class S3ApplicationMetadataModel(ApplicationMetadataModel):
+    """Metadata the S3 tracker writes for each build of an application. It adds the build's tags,
+    so the S3 server can index them. The local tracker stores tags in ``tags.jsonl`` instead."""
+
+    tags: List[TagAssertionModel] = pydantic.Field(default_factory=list)
+
+
 INPUT_FILTERLIST = {"__tracer", "__context"}
 
 
