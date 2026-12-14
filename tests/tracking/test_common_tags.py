@@ -28,6 +28,7 @@ from burr.tracking.common.tags import (
     aggregate_tags,
     parse_tag_filter,
     parse_tag_filters,
+    read_tag_lines,
 )
 
 # --- TagAssertion ---
@@ -128,6 +129,43 @@ def test_aggregate_at_cap_does_not_warn(caplog):
         result = aggregate_tags(pairs)
     assert len(result) == MAX_AGGREGATED_TAG_PAIRS
     assert caplog.text == ""
+
+
+# --- read_tag_lines ---
+
+
+def test_read_tag_lines_reads_each_line():
+    text = (
+        TagAssertion(name="env", value="dev").to_json_line()
+        + TagAssertion(name="env", value="prod", source="user").to_json_line()
+    )
+    assert [(a.name, a.value, a.source) for a in read_tag_lines(text)] == [
+        ("env", "dev", "tracker"),
+        ("env", "prod", "user"),
+    ]
+
+
+def test_read_tag_lines_skips_blank_and_bad_lines_with_a_warning(caplog):
+    text = "\n".join(
+        [
+            '{"name": "env", "value": "dev"}',
+            "",
+            "not json",
+            '{"name": "env"}',
+            "[1, 2]",
+            '{"name": "team", "value": "search"}',
+            '{"name": "cut", "va',  # a partly written last line
+        ]
+    )
+    with caplog.at_level(logging.WARNING):
+        assertions = read_tag_lines(text, origin="/x/tags.jsonl")
+    assert [(a.name, a.value) for a in assertions] == [("env", "dev"), ("team", "search")]
+    assert caplog.text.count("/x/tags.jsonl") == 1  # one warning per file, not per line
+    assert "4" in caplog.text
+
+
+def test_read_tag_lines_empty():
+    assert read_tag_lines("") == []
 
 
 # --- parse_tag_filter ---

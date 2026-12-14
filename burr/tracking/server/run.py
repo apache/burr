@@ -22,12 +22,13 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from importlib.resources import files
-from typing import Dict, List, Optional, Sequence
+from typing import List, Optional, Sequence
 
 from starlette import status
 
 # TODO -- remove this, just for testing
 from burr.log_setup import setup_logging
+from burr.tracking.common.tags import TagFilterError, parse_tag_filters
 from burr.tracking.server.backend import (
     AnnotationsBackendMixin,
     BackendBase,
@@ -155,31 +156,6 @@ async def lifespan(app: FastAPI):
     await backend.lifespan(app).__anext__()
 
 
-def _parse_tag_filter(tags: Sequence[str]) -> Dict[str, str]:
-    """Parses ``?tag=name:value`` filters. Tag names have no ``:``, so the value is everything
-    after the first one."""
-    if not isinstance(backend, TagsBackendMixin):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This backend does not support filtering apps by tags.",
-        )
-    out = {}
-    for tag in tags:
-        name, separator, value = tag.partition(":")
-        if not separator or not name:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"A tag filter is written as name:value, got {tag!r}.",
-            )
-        if name in out:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Tag {name!r} is filtered on more than once.",
-            )
-        out[name] = value
-    return out
-
-
 def _get_app_spec() -> BackendSpec:
     """Computes the backend spec from the current backend configuration."""
     is_indexing_backend = isinstance(backend, IndexingBackendMixin)
@@ -304,18 +280,27 @@ def create_burr_ui_app(serve_static: bool = SERVE_STATIC) -> FastAPI:
 
         :param request: FastAPI request
         :param project_id: project name
-        :param tag: tag filters, each written as ``name:value``. An app is listed if it has all of them.
+        :param tag: tag filters, each ``name:value``, ``name:*`` (has the tag) or ``name:prefix*``.
+            An app is listed if it matches all of them.
         :return: a list of projects visible by the user
         """
         if partition_key == SENTINEL_PARTITION_KEY:
             partition_key = None
         if tag:
-            tags = _parse_tag_filter(tag)
+            if not isinstance(backend, TagsBackendMixin):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="This backend does not support filtering apps by tags.",
+                )
+            try:
+                tag_filters = parse_tag_filters(tag)
+            except TagFilterError as e:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
             applications, total_count = await backend.list_apps_by_tags(
                 request,
                 project_id,
                 partition_key=partition_key,
-                tags=tags,
+                tag_filters=tag_filters,
                 limit=limit,
                 offset=offset,
             )

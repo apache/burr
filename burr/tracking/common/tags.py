@@ -39,6 +39,9 @@ MAX_AGGREGATED_TAG_PAIRS = 256
 
 WILDCARD = "*"
 
+# The local tracker appends assertions to this file in each app's directory.
+TAGS_FILENAME = "tags.jsonl"
+
 TagSource = Literal["tracker", "user"]
 
 
@@ -112,6 +115,32 @@ def aggregate_tags(
     out: Dict[str, List[str]] = {}
     for name, value in ordered:
         out.setdefault(name, []).append(value)
+    return out
+
+
+def read_tag_lines(text: str, origin: str = "<tags>") -> List[TagAssertion]:
+    """Reads assertions written one JSON object per line (``tags.jsonl``).
+
+    Blank lines are skipped. Unreadable lines, such as a last line cut off when a process died
+    mid-write, are skipped too, with a single warning for the whole text.
+
+    :param text: The file's contents.
+    :param origin: Where the text came from, for the warning.
+    """
+    out: List[TagAssertion] = []
+    skipped = 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            raw = json.loads(line)
+            if not isinstance(raw, dict):
+                raise ValueError(f"expected an object, got {raw!r}")
+            out.append(TagAssertion.from_dict(raw))
+        except ValueError:  # includes json.JSONDecodeError
+            skipped += 1
+    if skipped:
+        logger.warning("Skipped %d unreadable tag line(s) in %s.", skipped, origin)
     return out
 
 

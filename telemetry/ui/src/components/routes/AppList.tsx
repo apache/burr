@@ -146,20 +146,22 @@ const AppSubList = (props: {
         {props.displayTags && (
           <TableCell>
             <div className="flex flex-row flex-wrap gap-1">
-              {Object.entries(app.tags).map(([name, value]) => {
-                const tag = `${name}:${value}`;
-                return (
-                  <Chip
-                    key={name}
-                    label={tag}
-                    chipType="tag"
-                    onClick={(e) => {
-                      props.addTagFilter(tag);
-                      e.stopPropagation();
-                    }}
-                  />
-                );
-              })}
+              {Object.entries(app.tags).flatMap(([name, values]) =>
+                values.map((value) => {
+                  const tag = `${name}:${value}`;
+                  return (
+                    <Chip
+                      key={tag}
+                      label={tag}
+                      chipType="tag"
+                      onClick={(e) => {
+                        props.addTagFilter(tag);
+                        e.stopPropagation();
+                      }}
+                    />
+                  );
+                })
+              )}
             </div>
           </TableCell>
         )}

@@ -75,3 +75,37 @@ test('an error without tag filters still says the apps could not be loaded', asy
   expect(await screen.findByText(/Error loading apps/)).toBeTruthy();
   expect(screen.queryByText('Clear')).toBeNull();
 });
+
+const listApps = (tags: Record<string, string[]>) =>
+  vi.spyOn(DefaultService, 'getAppsApiV0ProjectIdPartitionKeyAppsGet').mockResolvedValue({
+    applications: [
+      {
+        app_id: 'app-1',
+        partition_key: null,
+        first_written: '2026-12-14T00:00:00',
+        last_written: '2026-12-14T00:00:00',
+        num_steps: 1,
+        tags
+      }
+    ],
+    total: 1,
+    has_another_page: false
+  });
+
+test('a tag with several values shows each value, and clicking one filters on it', async () => {
+  listApps({ env: ['dev', 'prod'], team: ['search'] });
+  renderAt('/project/p/__none__');
+
+  expect(await screen.findByText('env:dev')).toBeTruthy();
+  expect(screen.getByText('team:search')).toBeTruthy();
+  fireEvent.click(screen.getByText('env:prod'));
+  expect(screen.getByTestId('location').textContent).toBe('?tag=env%3Aprod');
+});
+
+test('a wildcard tag filter in the URL is passed to the server unchanged', async () => {
+  const spy = listApps({ env: ['prod'] });
+  renderAt('/project/p/__none__?tag=env:*&tag=prompt:v3*');
+
+  expect(await screen.findByText('env:prod')).toBeTruthy();
+  expect(spy).toHaveBeenCalledWith('p', '__none__', expect.any(Number), 0, ['env:*', 'prompt:v3*']);
+});
