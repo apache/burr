@@ -63,7 +63,7 @@ from burr.tracking.server.schema import ApplicationLogs, Step
 
 logger = logging.getLogger(__name__)
 
-FileType = Literal["log", "metadata", "graph"]
+FileType = Literal["log", "metadata", "graph", "other"]
 
 ContentsModel = TypeVar("ContentsModel", bound=pydantic.BaseModel)
 
@@ -101,6 +101,19 @@ async def _query_s3_file(
         return tmp.read()
 
 
+def _classify(filename: str) -> FileType:
+    """Gives the role of a file the S3 tracker wrote (see ``S3TrackingClient``): ``graph.json``,
+    ``metadata.json`` and ``{uuid}__log.jsonl``. Anything else is ``"other"``, which the indexer
+    skips (raising instead would stop every scan at that file)."""
+    if filename.endswith("graph.json"):
+        return "graph"
+    if filename.endswith("metadata.json"):
+        return "metadata"
+    if filename.endswith("log.jsonl"):
+        return "log"
+    return "other"
+
+
 @dataclasses.dataclass
 class DataFile:
     """Generic data file object meant to represent a file in the s3 bucket. This has a few possible roles (log, metadata, and graph file)"""
@@ -134,13 +147,7 @@ class DataFile:
         application_id = parts[8]
         partition_key = parts[7]
         filename = parts[9]
-        file_type = (
-            "graph"
-            if filename.endswith("graph.json")
-            else "metadata"
-            if filename.endswith("_metadata.json")
-            else "log"
-        )
+        file_type = _classify(filename)
 
         # # Validate the date parts
         # if not (yyyy.isdigit() and mm.isdigit() and dd.isdigit() and hh.isdigit()):
