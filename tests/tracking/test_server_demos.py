@@ -75,6 +75,14 @@ def test_explicit_argument_overrides_env(run, monkeypatch):
     assert _demo_status(app) == NOT_MOUNTED
 
 
+@pytest.mark.parametrize("mount_demos", [False, True])
+def test_app_spec_matches_demo_route_mounting(run, mount_demos):
+    app = run.create_burr_ui_app(serve_static=False, mount_demos=mount_demos)
+    client = TestClient(app)
+    assert client.get("/api/v0/metadata/app_spec").json()["supports_demos"] is mount_demos
+    assert (_demo_status(app) == MOUNTED) is mount_demos
+
+
 def test_demo_route_is_absent_without_env_and_listed_with_it(run, monkeypatch):
     monkeypatch.delenv("BURR_SERVER_DEMOS", raising=False)
     client = TestClient(run.create_burr_ui_app(serve_static=False))

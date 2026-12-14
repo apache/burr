@@ -170,12 +170,14 @@ async def lifespan(app: FastAPI):
     await backend.lifespan(app).__anext__()
 
 
-def _get_app_spec() -> BackendSpec:
+def _get_app_spec(mount_demos: Optional[bool] = None) -> BackendSpec:
     """Computes the backend spec from the current backend configuration."""
     is_indexing_backend = isinstance(backend, IndexingBackendMixin)
     is_snapshotting_backend = isinstance(backend, SnapshottingBackendMixin)
     is_annotations_backend = isinstance(backend, AnnotationsBackendMixin)
-    supports_demos = backend.supports_demos()
+    if mount_demos is None:
+        mount_demos = _demos_enabled()
+    supports_demos = backend.supports_demos() and mount_demos
     return BackendSpec(
         indexing=is_indexing_backend,
         snapshotting=is_snapshotting_backend,
@@ -266,6 +268,8 @@ def create_burr_ui_app(
         demos are off unless it is set to 1, true or yes.
     :return: A fully-configured FastAPI application.
     """
+    if mount_demos is None:
+        mount_demos = _demos_enabled()
     ui_app = FastAPI(lifespan=lifespan)
 
     @ui_app.exception_handler(InvalidIdentifier)
@@ -286,7 +290,7 @@ def create_burr_ui_app(
 
     @ui_app.get("/api/v0/metadata/app_spec", response_model=BackendSpec)
     def get_app_spec():
-        return _get_app_spec()
+        return _get_app_spec(mount_demos=mount_demos)
 
     @ui_app.get("/api/v0/projects", response_model=Sequence[schema.Project])
     async def get_projects(request: Request) -> Sequence[schema.Project]:
@@ -436,8 +440,6 @@ def create_burr_ui_app(
     # The demo routers are opt-in: each builds its own local tracking client on ~/.burr,
     # so a plain `burr` server only mounts them when BURR_SERVER_DEMOS asks for it
     # (`burr-demo` sets it).
-    if mount_demos is None:
-        mount_demos = _demos_enabled()
     if mount_demos:
         ui_app.include_router(chatbot.router, prefix="/api/v0/chatbot")
         ui_app.include_router(email_assistant.router, prefix="/api/v0/email_assistant")
