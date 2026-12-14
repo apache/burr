@@ -41,7 +41,11 @@ from tortoise.contrib.fastapi import RegisterTortoise
 from tortoise.expressions import Q
 
 from burr import system
-from burr.tracking.common.models import ApplicationModel
+from burr.tracking.common.models import (
+    ApplicationModel,
+    S3ApplicationMetadataModel,
+    TagAssertionModel,
+)
 from burr.tracking.server import schema
 from burr.tracking.server.backend import (
     BackendBase,
@@ -53,6 +57,7 @@ from burr.tracking.server.backend import (
 from burr.tracking.server.s3 import settings, utils
 from burr.tracking.server.s3.models import (
     Application,
+    ApplicationTag,
     IndexingJob,
     IndexingJobStatus,
     IndexStatus,
@@ -112,6 +117,16 @@ def _classify(filename: str) -> FileType:
     if filename.endswith("log.jsonl"):
         return "log"
     return "other"
+
+
+def _read_tags(body: bytes, path: str) -> List[TagAssertionModel]:
+    """Reads the tags in a metadata file's body. Files from trackers that predate tags have none.
+    A body that can't be read only loses its tags: the file is still indexed."""
+    try:
+        return S3ApplicationMetadataModel.model_validate_json(body).tags
+    except pydantic.ValidationError as e:
+        logger.warning(f"Could not read the tags in {path}, so indexing it without them: {e}")
+        return []
 
 
 @dataclasses.dataclass
@@ -395,11 +410,13 @@ class SQLiteS3Backend(
 
         async def _query_metadata_file(metadata_file: DataFile) -> dict:
             async with self._session.create_client("s3") as client:
-                response = await client.head_object(
+                # The pointers are in the object's metadata, and the tags in its body
+                response = await client.get_object(
                     Bucket=self._bucket,
                     Key=metadata_file.path,
                 )
-                # metadata = await response['Body'].read()
+                async with response["Body"] as stream:
+                    body = await stream.read()
                 parent_pointer_raw = response["Metadata"].get("parent_pointer")
                 spawning_parent_pointer_raw = response["Metadata"].get("spawning_parent_pointer")
                 return dict(
@@ -410,6 +427,7 @@ class SQLiteS3Backend(
                     spawning_parent_pointer=json.loads(spawning_parent_pointer_raw)
                     if spawning_parent_pointer_raw != "None"
                     else None,
+                    tags=_read_tags(body, metadata_file.path),
                 )
 
         out = await utils.gather_with_concurrency(
@@ -533,12 +551,19 @@ class SQLiteS3Backend(
         metadata_objects = await self._gather_metadata_files(metadata_data)
         key_to_application_map = {(app.name, app.partition_key): app for app in all_applications}
         # For every metadata file we want to add the metadata file
+        tags_to_save = []
         for metadata, datafile in zip(metadata_objects, metadata_data):
             key = (datafile.application_id, datafile.partition_key)
             app = key_to_application_map[key]
-            app.metadata_file_pointer = datafile.path
-
-            # TODO -- download the metadata file and update the application
+            # An app is built once per run or resume, each writing a metadata file. They hold the
+            # same pointers, so keep the first one seen.
+            if app.metadata_file_pointer is None:
+                app.metadata_file_pointer = datafile.path
+            # Tags are the union over every build, so each file only adds rows
+            tags_to_save.extend(
+                ApplicationTag(application=app, name=tag.name, value=tag.value, source=tag.source)
+                for tag in metadata["tags"]
+            )
 
         # for every graph file, we want to add the pointer
         for graph_file in graph_data:
@@ -550,6 +575,8 @@ class SQLiteS3Backend(
             # TODO -- look at bulk saving, instead of transactions
             for app in all_applications:
                 await app.save()
+            # A tag an app already has (from another build, or indexing a file again) is skipped
+            await ApplicationTag.bulk_create(tags_to_save, ignore_conflicts=True)
         return all_applications
 
     async def update_log_files(
