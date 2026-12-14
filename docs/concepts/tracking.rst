@@ -146,8 +146,9 @@ twice. If a tag has several values, a filter matches if any of them does.
 The local tracker appends the tags to ``tags.jsonl`` in the application's directory, one line per
 tag and build.
 
-Only the local tracker and backend store tags for now. The S3 tracker ignores them (and logs a
-warning saying so), and the S3 backend answers a tag filter with an error.
+The S3 tracker writes each build's tags into the ``metadata.json`` it uploads, and the S3 tracking
+server indexes them, so tags and tag filters work the same with either. Tags written by an S3
+tracker are visible once the server has indexed that file.
 
 ---------------
 Tracking Server
