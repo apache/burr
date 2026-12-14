@@ -115,21 +115,31 @@ Tag an application so you can find it later, for example by environment or promp
         .build()
     )
 
-Tag names and values are strings, and a name has no ``:``. These tag the whole application, unlike
-:ref:`action tags <actions>` (``@action(..., tags=[...])``), which group actions within its graph.
-The tracker stores the tags with the application. The Burr UI shows them in the app list, and clicking one lists only the apps with that
-tag. The REST API (``?tag=env:prod``, repeatable) and the MCP endpoint's ``list_apps``
-(``tags={"env": "prod"}``) filter the same way: an app is listed if it has all the given tags.
+Tag names and values are strings. A name has no ``:`` or ``*``, and a value has no ``*``. These tag
+the whole application, unlike :ref:`action tags <actions>` (``@action(..., tags=[...])``), which
+group actions within its graph. An application has at most 64 tags per build, with names of at most
+128 characters and values of at most 512.
 
-An application has at most 64 tags, with names of at most 128 characters and values of at most 512.
+Stored tags are only ever added to. When you build an application again with the same ``app_id``
+(for example, to resume it), its new tags are added to the stored ones. If a tag gets a new value,
+the application then has both values, so a name maps to a list of values: ``{"env": ["dev",
+"prod"]}``. Building the application without a tag, or without any tags, keeps the stored ones.
+Applications forked from another one, or launched from inside a step (for example, by
+:ref:`parallelism <parallelism>`), don't inherit the tags.
 
-When you build an application again with the same ``app_id`` (for example, to resume it), the new
-tags are added to the stored ones, and a new value for a tag replaces the old one. A tag can't be
-removed this way: building the application without it, or without any tags, keeps the stored one.
-If two processes build the same application at the same time, the tags one of them adds can be
-lost. Changing an application's tags this way also updates the times the UI shows for it, even if
-no step runs. Applications forked from another one, or launched from inside a step (for example,
-by :ref:`parallelism <parallelism>`), don't inherit the tags.
+The Burr UI shows each tag value in the app list, and clicking one lists only the apps with it. The
+REST API (``?tag=...``, repeatable) and the MCP endpoint's ``list_apps`` (``tags=[...]``) take
+filters, and an app is listed if it matches all of them:
+
+- ``env:prod``: the app has the value ``prod`` for ``env``.
+- ``env:*``: the app has some value for ``env``.
+- ``prompt:v3*``: the app has a value for ``prompt`` that starts with ``v3``.
+
+Matching is case-sensitive. A ``*`` anywhere else is an error, and so is filtering on the same name
+twice. If a tag has several values, a filter matches if any of them does.
+
+The local tracker appends the tags to ``tags.jsonl`` in the application's directory, one line per
+tag and build.
 
 Only the local tracker and backend store tags for now. The S3 tracker ignores them (and logs a
 warning saying so), and the S3 backend answers a tag filter with an error.

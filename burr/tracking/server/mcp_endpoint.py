@@ -28,7 +28,7 @@ directory on ``sys.path``, does not shadow the ``mcp`` package.
 
 import json
 from contextlib import asynccontextmanager
-from typing import Any, Awaitable, Dict, Optional, Sequence, TypeVar
+from typing import Any, Awaitable, Optional, Sequence, TypeVar
 
 from fastapi import FastAPI, HTTPException
 from mcp.server import MCPServer
@@ -40,6 +40,7 @@ from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 from burr.testing import _transform_state_to_test_case
+from burr.tracking.common.tags import TagFilterError, parse_tag_filters
 from burr.tracking.server import schema
 from burr.tracking.server.backend import AnnotationsBackendMixin, BackendBase, TagsBackendMixin
 
@@ -162,15 +163,29 @@ def create_mcp_server(
             partition_key: Optional[str] = None,
             limit: int = 20,
             offset: int = 0,
-            tags: Optional[Dict[str, str]] = None,
+            tags: Optional[list[str]] = None,
         ) -> dict[str, Any]:
-            """Lists apps (runs) in a project, most recently written first. With ``tags``, lists
-            only the apps that have all of them (for example ``{"env": "prod"}``)."""
+            """Lists apps (runs) in a project, most recently written first. Each app's ``tags``
+            map a name to every value it has been tagged with.
+
+            With ``tags``, lists only the apps that match every filter. A filter is
+            ``name:value`` (has that value), ``name:*`` (has the tag) or ``name:prefix*`` (has a
+            value starting with ``prefix``), for example ``["env:prod", "prompt:v3*"]``. Matching
+            is case-sensitive, and each name can be filtered on once."""
             if tags and not isinstance(backend, TagsBackendMixin):
                 raise ToolError("This backend does not support filtering apps by tags.")
             if tags:
+                try:
+                    tag_filters = parse_tag_filters(tags)
+                except TagFilterError as e:
+                    raise ToolError(str(e))
                 listing = backend.list_apps_by_tags(
-                    _request(ctx), project_id, partition_key, tags, limit=limit, offset=offset
+                    _request(ctx),
+                    project_id,
+                    partition_key,
+                    tag_filters,
+                    limit=limit,
+                    offset=offset,
                 )
             else:
                 listing = backend.list_apps(

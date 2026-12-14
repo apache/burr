@@ -22,7 +22,7 @@ import json
 import os.path
 import sys
 from datetime import datetime
-from typing import Any, Dict, Optional, Sequence, Tuple, Type, TypeVar
+from typing import Any, AsyncIterator, Dict, Optional, Sequence, Tuple, Type, TypeVar
 
 import aiofiles
 import aiofiles.os as aiofilesos
@@ -32,6 +32,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from burr.tracking.common import models
 from burr.tracking.common.models import ChildApplicationModel
+from burr.tracking.common.tags import TAGS_FILENAME, TagFilter, aggregate_tags, read_tag_lines
 from burr.tracking.server import schema
 from burr.tracking.server.schema import (
     AnnotationCreate,
@@ -196,14 +197,15 @@ class TagsBackendMixin(abc.ABC):
         request: fastapi.Request,
         project_id: str,
         partition_key: Optional[str],
-        tags: Dict[str, str],
+        tag_filters: Sequence[TagFilter],
         limit: int,
         offset: int,
     ) -> Tuple[Sequence[schema.ApplicationSummary], int]:
-        """Like ``list_apps``, but lists only the apps that have all of ``tags``. The filter
+        """Like ``list_apps``, but lists only the apps that match every filter. The filter
         applies before paging, so the total counts only the matching apps.
 
-        :param tags: tag name -> value; an app matches when it has every one of them
+        :param tag_filters: Parsed filters (see :func:`burr.tracking.common.tags.parse_tag_filters`).
+            An app matches a filter if any of its values for the filter's name matches.
         :return: A list of apps and the total number of matching apps
         """
         pass
@@ -478,40 +480,23 @@ class LocalBackend(BackendBase, AnnotationsBackendMixin, TagsBackendMixin):
                 return models.ApplicationMetadataModel.parse_obj(safe_json_load(raw))
         return models.ApplicationMetadataModel()
 
-    async def list_apps(
-        self,
-        request: fastapi.Request,
-        project_id: str,
-        partition_key: Optional[str],
-        limit: int = 100,
-        offset: int = 0,
-    ) -> Tuple[Sequence[ApplicationSummary], int]:
-        return await self._list_apps(project_id, partition_key, {}, limit, offset)
+    async def _load_tags(self, app_path: str, app_id: str) -> Dict[str, list]:
+        tags_path = os.path.join(app_path, TAGS_FILENAME)
+        if not os.path.exists(tags_path):
+            return {}
+        async with aiofiles.open(tags_path, encoding="utf-8", errors="replace") as f:
+            return aggregate_tags(read_tag_lines(await f.read(), origin=tags_path), app_id=app_id)
 
-    async def list_apps_by_tags(
-        self,
-        request: fastapi.Request,
-        project_id: str,
-        partition_key: Optional[str],
-        tags: Dict[str, str],
-        limit: int = 100,
-        offset: int = 0,
-    ) -> Tuple[Sequence[ApplicationSummary], int]:
-        return await self._list_apps(project_id, partition_key, tags, limit, offset)
-
-    async def _list_apps(
-        self,
-        project_id: str,
-        partition_key: Optional[str],
-        tags: Dict[str, str],
-        limit: int,
-        offset: int,
-    ) -> Tuple[Sequence[ApplicationSummary], int]:
+    async def _iter_app_summaries(
+        self, project_id: str, partition_key: Optional[str]
+    ) -> AsyncIterator[ApplicationSummary]:
+        """Yields every app in the project (and partition, if given), in no particular order.
+        ``list_apps`` and ``list_apps_by_tags`` both list from this, so a subclass can override it
+        to change which apps either one shows."""
         project_filepath = os.path.join(self.path, project_id)
         if not os.path.exists(project_filepath):
-            return [], 0
+            return
             # raise fastapi.HTTPException(status_code=404, detail=f"Project: {project_id} not found")
-        out = []
         for entry in await aiofilesos.listdir(project_filepath):
             if entry.startswith("."):
                 # skip hidden files/directories
@@ -528,20 +513,51 @@ class LocalBackend(BackendBase, AnnotationsBackendMixin, TagsBackendMixin):
                 # Which has an actual index
                 if partition_key is not None and partition_key != app_partition_key:
                     continue
-                if any(metadata.tags.get(name) != value for name, value in tags.items()):
-                    continue
-                out.append(
-                    schema.ApplicationSummary(
-                        app_id=entry,
-                        partition_key=metadata.partition_key,
-                        first_written=await aiofilesos.path.getctime(full_path),
-                        last_written=await aiofilesos.path.getmtime(full_path),
-                        num_steps=await self.get_number_of_steps(log_path),
-                        tags=metadata.tags,
-                        parent_pointer=metadata.parent_pointer,
-                        spawning_parent_pointer=metadata.spawning_parent_pointer,
-                    )
+                yield schema.ApplicationSummary(
+                    app_id=entry,
+                    partition_key=metadata.partition_key,
+                    first_written=await aiofilesos.path.getctime(full_path),
+                    last_written=await aiofilesos.path.getmtime(full_path),
+                    num_steps=await self.get_number_of_steps(log_path),
+                    tags=await self._load_tags(full_path, entry),
+                    parent_pointer=metadata.parent_pointer,
+                    spawning_parent_pointer=metadata.spawning_parent_pointer,
                 )
+
+    async def list_apps(
+        self,
+        request: fastapi.Request,
+        project_id: str,
+        partition_key: Optional[str],
+        limit: int = 100,
+        offset: int = 0,
+    ) -> Tuple[Sequence[ApplicationSummary], int]:
+        return await self._list_apps(project_id, partition_key, (), limit, offset)
+
+    async def list_apps_by_tags(
+        self,
+        request: fastapi.Request,
+        project_id: str,
+        partition_key: Optional[str],
+        tag_filters: Sequence[TagFilter],
+        limit: int = 100,
+        offset: int = 0,
+    ) -> Tuple[Sequence[ApplicationSummary], int]:
+        return await self._list_apps(project_id, partition_key, tag_filters, limit, offset)
+
+    async def _list_apps(
+        self,
+        project_id: str,
+        partition_key: Optional[str],
+        tag_filters: Sequence[TagFilter],
+        limit: int,
+        offset: int,
+    ) -> Tuple[Sequence[ApplicationSummary], int]:
+        out = [
+            summary
+            async for summary in self._iter_app_summaries(project_id, partition_key)
+            if all(tag_filter.matches(summary.tags) for tag_filter in tag_filters)
+        ]
         out = sorted(out, key=lambda x: x.last_written, reverse=True)
         # TODO -- actually only get the most recent ones rather than reading everything, this is inefficient
         return out[offset : offset + limit], len(out)

@@ -147,7 +147,6 @@ class ApplicationMetadataModel(IdentifyingModel):
     partition_key: Optional[str] = None
     parent_pointer: Optional[PointerModel] = None  # pointer to parent data
     spawning_parent_pointer: Optional[PointerModel] = None  # pointer to spawning parent data
-    tags: Dict[str, str] = pydantic.Field(default_factory=dict)
     type: str = "application_metadata"
 
 
