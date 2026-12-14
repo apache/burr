@@ -707,6 +707,8 @@ class ApplicationContext(AbstractContextManager, ApplicationIdentifiers):
     state_initializer: Optional[BaseStateLoader]
     state_persister: Optional[BaseStateSaver]
     action_name: Optional[str]  # Store just the action name
+    # The application's tags (see ApplicationBuilder.with_tags), so sub-applications can inherit them
+    tags: Dict[str, str] = dataclasses.field(default_factory=dict)
 
     @staticmethod
     def get() -> Optional["ApplicationContext"]:
@@ -1017,6 +1019,7 @@ class Application(Generic[ApplicationStateType]):
             state_initializer=self._state_initializer,
             state_persister=self._state_persister,
             action_name=action.name if action else None,  # Pass just the action name
+            tags=dict(self._tags),
         )
 
     def _step(
