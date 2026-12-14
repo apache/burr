@@ -760,10 +760,12 @@ class _call_execute_method_pre_post:
             _run_call_var.set({**_run_call_var.get({}), **{app.uid: self.method}})
             app._adapter_set.call_all_lifecycle_hooks_sync(
                 "pre_run_execute_call",
+                copy_per_hook=("tags",),
                 app_id=app._uid,
                 partition_key=app._partition_key,
                 state=app.state,
                 method=self.method,
+                **app._tag_kwargs(),
             )
         return should_run_hooks
 
@@ -787,10 +789,12 @@ class _call_execute_method_pre_post:
             _run_call_var.set({**_run_call_var.get({}), **{app.uid: self.method}})
             await app._adapter_set.call_all_lifecycle_hooks_sync_and_async(
                 "pre_run_execute_call",
+                copy_per_hook=("tags",),
                 app_id=app._uid,
                 partition_key=app._partition_key,
                 state=app.state,
                 method=self.method,
+                **app._tag_kwargs(),
             )
         return should_run_hooks
 
@@ -970,9 +974,6 @@ class Application(Generic[ApplicationStateType]):
         self._state_initializer = state_initializer
         self._state_persister = state_persister
         self._tags = dict(tags) if tags is not None else {}
-        # Only pass tags when there are some, so hooks written before tags existed that list their
-        # arguments (rather than taking **future_kwargs) keep working for untagged applications.
-        tag_kwargs = {"tags": self._tags} if self._tags else {}
         self._adapter_set.call_all_lifecycle_hooks_sync(
             "post_application_create",
             copy_per_hook=("tags",),
@@ -982,7 +983,7 @@ class Application(Generic[ApplicationStateType]):
             partition_key=self._partition_key,
             parent_pointer=fork_parent_pointer,
             spawning_parent_pointer=spawning_parent_pointer,
-            **tag_kwargs,
+            **self._tag_kwargs(),
         )
 
     # @telemetry.capture_function_usage # todo -- capture usage when we break this up into one that isn't called internally
@@ -1037,12 +1038,14 @@ class Application(Generic[ApplicationStateType]):
             if _run_hooks:
                 self._adapter_set.call_all_lifecycle_hooks_sync(
                     "pre_run_step",
+                    copy_per_hook=("tags",),
                     action=next_action,
                     state=self._state,
                     inputs=action_inputs,
                     sequence_id=self.sequence_id,
                     app_id=self._uid,
                     partition_key=self._partition_key,
+                    **self._tag_kwargs(),
                 )
             exc = None
             result = None
@@ -1173,12 +1176,14 @@ class Application(Generic[ApplicationStateType]):
             if _run_hooks:
                 await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
                     "pre_run_step",
+                    copy_per_hook=("tags",),
                     action=next_action,
                     state=self._state,
                     inputs=inputs,
                     sequence_id=self.sequence_id,
                     app_id=self._uid,
                     partition_key=self._partition_key,
+                    **self._tag_kwargs(),
                 )
             exc = None
             result = None
@@ -1608,12 +1613,14 @@ class Application(Generic[ApplicationStateType]):
             self._increment_sequence_id()
             self._adapter_set.call_all_lifecycle_hooks_sync(
                 "pre_run_step",
+                copy_per_hook=("tags",),
                 action=next_action,
                 state=self._state,
                 inputs=inputs,
                 sequence_id=self.sequence_id,
                 app_id=self._uid,
                 partition_key=self._partition_key,
+                **self._tag_kwargs(),
             )
         except Exception as e:
             call_execute_method_wrapper.call_post(self, e)
@@ -1866,12 +1873,14 @@ class Application(Generic[ApplicationStateType]):
             self._increment_sequence_id()
             await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
                 "pre_run_step",
+                copy_per_hook=("tags",),
                 action=next_action,
                 state=self._state,
                 inputs=inputs,
                 sequence_id=self.sequence_id,
                 app_id=self._uid,
                 partition_key=self._partition_key,
+                **self._tag_kwargs(),
             )
         except Exception as e:
             await call_execute_method_wrapper.acall_post(self, e)
@@ -2176,6 +2185,13 @@ class Application(Generic[ApplicationStateType]):
         :return: The parent pointer object.
         """
         return self._spawning_parent_pointer
+
+    def _tag_kwargs(self) -> Dict[str, Dict[str, str]]:
+        """Keyword arguments that pass the tags to a lifecycle hook. They're only passed when the
+        application has tags, so hooks written before tags existed that list their arguments
+        (rather than taking ``**future_kwargs``) keep working for untagged applications. Pass
+        ``copy_per_hook=("tags",)`` with them, so one hook can't change what another sees."""
+        return {"tags": dict(self._tags)} if self._tags else {}
 
     @property
     def tags(self) -> Dict[str, str]:

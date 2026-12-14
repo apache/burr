@@ -357,3 +357,88 @@ async def test_langfuse_bridge_astream_result_failure_closes_trace(
     root = {span.name: span for span in exporter.get_finished_spans()}["stream_result"]
     assert not root.status.is_ok
     _assert_no_context_left_and_next_run_traced(app, exporter, propagation_attributes)
+
+
+def _build_tagged_app(bridge: LangfuseBridge, tags: dict):
+    return (
+        ApplicationBuilder()
+        .with_actions(counter_action, finish_action)
+        .with_transitions(("counter_action", "finish_action"))
+        .with_entrypoint("counter_action")
+        .with_state(count=0)
+        .with_identifiers(app_id="test-app-id", partition_key="test-user")
+        .with_tags(tags)
+        .with_hooks(bridge)
+        .build()
+    )
+
+
+def test_langfuse_bridge_propagates_tags_as_trace_tags_and_metadata(monkeypatch, span_capture):
+    exporter, tracer = span_capture
+    propagated = []
+
+    @contextmanager
+    def capture_propagation_attributes(**attributes):
+        propagated.append(attributes)
+        yield
+
+    monkeypatch.setattr(
+        "burr.integrations.langfuse.propagate_attributes", capture_propagation_attributes
+    )
+    bridge = LangfuseBridge(langfuse_client=Mock(), tracer=tracer)
+    app = _build_tagged_app(bridge, {"env": "prod", "prompt": "v3"})
+    app.run(halt_after=["finish_action"], inputs={"increment": 1})
+
+    assert propagated == [
+        {
+            "session_id": "test-app-id",
+            "user_id": "test-user",
+            "tags": ["env:prod", "prompt:v3"],
+            "metadata": {"burr.app.tag.env": "prod", "burr.app.tag.prompt": "v3"},
+        }
+    ]
+
+
+def test_langfuse_bridge_without_tags_propagates_no_tags(monkeypatch, span_capture):
+    exporter, tracer = span_capture
+    propagated = []
+
+    @contextmanager
+    def capture_propagation_attributes(**attributes):
+        propagated.append(attributes)
+        yield
+
+    monkeypatch.setattr(
+        "burr.integrations.langfuse.propagate_attributes", capture_propagation_attributes
+    )
+    bridge = LangfuseBridge(langfuse_client=Mock(), tracer=tracer)
+    _build_app(bridge).run(halt_after=["finish_action"], inputs={"increment": 1})
+    assert propagated == [{"session_id": "test-app-id", "user_id": "test-user"}]
+
+
+def test_langfuse_bridge_sets_trace_tags_on_the_root_span(span_capture):
+    # Langfuse reads trace tags from the root span, which also covers langfuse < 3.9
+    exporter, tracer = span_capture
+    bridge = LangfuseBridge(langfuse_client=Mock(), tracer=tracer)
+    _build_tagged_app(bridge, {"env": "prod"}).run(
+        halt_after=["finish_action"], inputs={"increment": 1}
+    )
+    root = {span.name: span for span in exporter.get_finished_spans()}["run"]
+    assert list(root.attributes["langfuse.trace.tags"]) == ["env:prod"]
+    assert root.attributes["burr.app.tag.env"] == "prod"
+
+
+def test_langfuse_bridge_drops_trace_tags_over_200_characters(span_capture, caplog):
+    # Langfuse drops a propagated value over 200 characters; Burr leaves those out of the trace
+    # tags (it still sets the full value as a burr.app.tag attribute) and says so once
+    exporter, tracer = span_capture
+    bridge = LangfuseBridge(langfuse_client=Mock(), tracer=tracer)
+    long_value = "v" * 300
+    with caplog.at_level("WARNING", logger="burr.integrations.langfuse"):
+        _build_tagged_app(bridge, {"env": "prod", "note": long_value}).run(
+            halt_after=["finish_action"], inputs={"increment": 1}
+        )
+    root = {span.name: span for span in exporter.get_finished_spans()}["run"]
+    assert list(root.attributes["langfuse.trace.tags"]) == ["env:prod"]
+    assert root.attributes["burr.app.tag.note"] == long_value
+    assert "note" in caplog.text and "200" in caplog.text

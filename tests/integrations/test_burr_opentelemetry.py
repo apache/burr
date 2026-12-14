@@ -377,3 +377,66 @@ def test_burr_tracking_span_processor_span_after_nested_app_step_reaches_outer_t
     assert "after_inner" not in [
         c.kwargs["span"].name for c in inner_tracker.post_end_span.call_args_list
     ]
+
+
+def _run_with_otel_bridge(tags):
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from burr.core import ApplicationBuilder, action
+    from burr.integrations.opentelemetry import OpenTelemetryBridge
+
+    @action(reads=[], writes=["count"])
+    def count(state: State) -> State:
+        return state.update(count=1)
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    app = (
+        ApplicationBuilder()
+        .with_actions(count)
+        .with_transitions()
+        .with_entrypoint("count")
+        .with_tags(tags)
+        .with_hooks(OpenTelemetryBridge(tracer=provider.get_tracer("test")))
+        .build()
+    )
+    app.run(halt_after=["count"])
+    return {span.name: dict(span.attributes) for span in exporter.get_finished_spans()}
+
+
+def test_opentelemetry_bridge_puts_the_tags_on_the_root_span():
+    spans = _run_with_otel_bridge({"env": "prod", "prompt": "v3"})
+    assert spans["run"]["burr.app.tag.env"] == "prod"
+    assert spans["run"]["burr.app.tag.prompt"] == "v3"
+    # only the root span, so they aren't repeated on every step
+    assert not any(key.startswith("burr.app.tag.") for key in spans["count"])
+
+
+def test_opentelemetry_bridge_adds_no_tag_attributes_without_tags():
+    spans = _run_with_otel_bridge({})
+    assert not any(key.startswith("burr.app.tag.") for key in spans["run"])
+
+
+def test_opentelemetry_tracker_puts_the_tags_on_the_step_span():
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    _, _, otel_tracker, action = _tracker_with_local_provider()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    otel_tracker.tracer = provider.get_tracer("test")
+    otel_tracker.pre_run_step(
+        app_id="test_app",
+        partition_key=None,
+        sequence_id=0,
+        state=State({}),
+        action=action,
+        inputs={},
+        tags={"env": "prod"},
+    )
+    _post_run_step(otel_tracker, action)
+    (span,) = exporter.get_finished_spans()
+    assert span.attributes["burr.app.tag.env"] == "prod"
