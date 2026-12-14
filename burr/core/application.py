@@ -37,6 +37,7 @@ from typing import (
     Generic,
     List,
     Literal,
+    Mapping,
     Optional,
     Set,
     Tuple,
@@ -969,9 +970,10 @@ class Application(Generic[ApplicationStateType]):
         self._tags = dict(tags) if tags is not None else {}
         # Only pass tags when there are some, so hooks written before tags existed that list their
         # arguments (rather than taking **future_kwargs) keep working for untagged applications.
-        tag_kwargs = {"tags": dict(self._tags)} if self._tags else {}
+        tag_kwargs = {"tags": self._tags} if self._tags else {}
         self._adapter_set.call_all_lifecycle_hooks_sync(
             "post_application_create",
+            copy_per_hook=("tags",),
             state=self._state,
             application_graph=self._public_facing_graph,
             app_id=self._uid,
@@ -2347,27 +2349,42 @@ class ApplicationBuilder(Generic[StateType]):
         return self
 
     def with_tags(self, tags: Dict[str, str]) -> "ApplicationBuilder[StateType]":
-        """Tags the application, for example with ``{"env": "prod", "prompt": "v3"}``. The local
-        tracker stores the tags with the application, and the Burr UI and its MCP endpoint can
-        filter applications by them (see :ref:`tracking-tags`). Calling this more than once merges
-        the tags, and a later value for a key wins. These tag the whole application, unlike action
+        """Tags the application, for example with ``{"env": "prod", "prompt": "v3"}``. Trackers
+        store the tags with the application, and the Burr UI and its MCP endpoint can filter
+        applications by them (see :ref:`tracking-tags`). Calling this more than once merges the
+        tags, and a later value for a key wins. These tag the whole application, unlike action
         tags (``@action(..., tags=[...])``), which group actions within its graph.
 
-        :param tags: Tag names and values. Both are strings, and a name is not empty and has no ``:``
-            (the UI and MCP endpoint filter with ``name:value``). An application has at most
-            ``MAX_TAGS`` (64) tags, with names of at most 128 and values of at most 512 characters.
+        Stored tags are only ever added to. If you resume an application with a different value for
+        a tag, the tracker keeps both, and the application then has both values for that name.
+
+        :param tags: Tag names and values. Both are strings. A name is not empty and has no ``:`` or
+            ``*``, and a value has no ``*`` (filters are written ``name:value``, ``name:*`` or
+            ``name:prefix*``). An application has at most ``MAX_TAGS`` (64) tags per build, with
+            names of at most 128 and values of at most 512 characters.
         :return: The application builder for future chaining.
         """
+        if not isinstance(tags, Mapping):
+            raise ValueError(
+                BASE_ERROR_MESSAGE
+                + f"Tags must be a dictionary of names to values, got {type(tags).__name__}."
+            )
         for name, value in tags.items():
             if not isinstance(name, str) or not isinstance(value, str):
                 raise ValueError(
                     BASE_ERROR_MESSAGE
                     + f"Tag names and values must be strings, got {name!r}: {value!r}."
                 )
-            if name == "" or ":" in name:
+            if name == "" or ":" in name or "*" in name:
                 raise ValueError(
                     BASE_ERROR_MESSAGE
-                    + f"Tag names must not be empty or contain ':', got {name!r}."
+                    + f"Tag names must not be empty or contain ':' or '*', got {name!r}."
+                )
+            if "*" in value:
+                raise ValueError(
+                    BASE_ERROR_MESSAGE
+                    + f"Tag values must not contain '*' (it's used for wildcards in tag filters), "
+                    f"got {value!r} for tag {name!r}."
                 )
             if len(name) > MAX_TAG_NAME_LENGTH:
                 raise ValueError(

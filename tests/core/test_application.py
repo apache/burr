@@ -4206,11 +4206,71 @@ def test_application_builder_without_tags_has_no_tags():
         ({1: "prod"}, "must be strings"),
         ({"": "prod"}, "must not be empty"),
         ({"env:name": "prod"}, "contain ':'"),
+        ({"env*": "prod"}, "contain ':' or '\\*'"),
+        ({"env": "prod*"}, "must not contain '\\*'"),
+        ({"env": "*"}, "must not contain '\\*'"),
     ],
 )
 def test_application_builder_with_tags_rejects_invalid_tags(tags, message):
     with pytest.raises(ValueError, match=message):
         _counter_builder().with_tags(tags)
+
+
+@pytest.mark.parametrize("tags", [None, ["env", "prod"], "env:prod"])
+def test_application_builder_with_tags_rejects_non_mappings(tags):
+    with pytest.raises(ValueError, match="dictionary"):
+        _counter_builder().with_tags(tags)
+
+
+def test_a_rejected_tag_leaves_the_builder_tags_unchanged():
+    builder = _counter_builder().with_tags({"env": "prod"})
+    with pytest.raises(ValueError):
+        builder.with_tags({"team": "search", "bad*": "x"})
+    assert builder.tags == {"env": "prod"}
+
+
+def test_each_hook_gets_its_own_copy_of_the_tags():
+    class _Mutator(PostApplicationCreateHook):
+        def post_application_create(self, *, tags: Dict[str, str], **future_kwargs: Any):
+            tags["env"] = "changed"
+
+    recorder = _TagsRecorder()
+    _counter_builder().with_tags({"env": "prod"}).with_hooks(_Mutator(), recorder).build()
+    assert recorder.tags == {"env": "prod"}
+
+
+async def test_lifecycle_adapter_set_copies_listed_arguments_per_hook():
+    seen = []
+
+    class _SyncMutator(PreRunStepHook):
+        def pre_run_step(self, *, tags: Dict[str, str], **future_kwargs: Any):
+            seen.append(dict(tags))
+            tags["changed"] = "sync"
+
+    class _AsyncMutator(PreRunStepHookAsync):
+        async def pre_run_step(self, *, tags: Dict[str, str], **future_kwargs: Any):
+            seen.append(dict(tags))
+            tags["changed"] = "async"
+
+    original = {"env": "prod"}
+    adapters = LifecycleAdapterSet(_SyncMutator(), _AsyncMutator(), _SyncMutator())
+    await adapters.call_all_lifecycle_hooks_sync_and_async(
+        "pre_run_step", copy_per_hook=("tags",), tags=original
+    )
+    assert seen == [{"env": "prod"}] * 3
+    assert original == {"env": "prod"}
+
+
+def test_lifecycle_adapter_set_passes_arguments_through_without_copy_per_hook():
+    received = []
+
+    class _Recorder(PreRunStepHook):
+        def pre_run_step(self, *, tags: Dict[str, str], **future_kwargs: Any):
+            received.append(tags)
+
+    original = {"env": "prod"}
+    LifecycleAdapterSet(_Recorder()).call_all_lifecycle_hooks_sync("pre_run_step", tags=original)
+    assert received[0] is original
 
 
 def test_application_builder_with_tags_accepts_tags_at_the_limits():
