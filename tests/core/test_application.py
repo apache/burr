@@ -5323,3 +5323,90 @@ def test_initialize_from_applies_override_state_values():
     app = builder.build()
 
     assert app.state["x"] == 100
+
+
+class _TagsSeenByHooks(PreRunStepHook, PreApplicationExecuteCallHook):
+    def __init__(self):
+        self.calls = []
+
+    def pre_run_step(self, **kwargs: Any):
+        self.calls.append(("pre_run_step", kwargs.get("tags", "<none>")))
+
+    def pre_run_execute_call(self, **kwargs: Any):
+        self.calls.append(("pre_run_execute_call", kwargs.get("tags", "<none>")))
+
+
+class _TagsSeenByAsyncHooks(PreRunStepHookAsync, PreApplicationExecuteCallHookAsync):
+    def __init__(self):
+        self.calls = []
+
+    async def pre_run_step(self, **kwargs: Any):
+        self.calls.append(("pre_run_step", kwargs.get("tags", "<none>")))
+
+    async def pre_run_execute_call(self, **kwargs: Any):
+        self.calls.append(("pre_run_execute_call", kwargs.get("tags", "<none>")))
+
+
+@streaming_action(reads=[], writes=["count"])
+def _stream_counter(state: State) -> Generator[Tuple[dict, Optional[State]], None, None]:
+    yield {"count": 1}, None
+    yield {"count": 1}, state.update(count=1)
+
+
+@streaming_action(reads=[], writes=["count"])
+async def _astream_counter(state: State) -> AsyncGenerator[Tuple[dict, Optional[State]], None]:
+    yield {"count": 1}, None
+    yield {"count": 1}, state.update(count=1)
+
+
+def _stream_builder(stream_action) -> ApplicationBuilder:
+    return (
+        ApplicationBuilder()
+        .with_actions(stream=stream_action)
+        .with_transitions()
+        .with_state(count=0)
+        .with_entrypoint("stream")
+    )
+
+
+@pytest.mark.parametrize("tags, expected", [({"env": "prod"}, {"env": "prod"}), ({}, "<none>")])
+def test_run_and_step_hooks_get_the_tags_when_there_are_some(tags, expected):
+    hook = _TagsSeenByHooks()
+    _counter_builder().with_tags(tags).with_hooks(hook).build().step()
+    assert hook.calls == [("pre_run_execute_call", expected), ("pre_run_step", expected)]
+
+
+@pytest.mark.parametrize("tags, expected", [({"env": "prod"}, {"env": "prod"}), ({}, "<none>")])
+async def test_async_run_and_step_hooks_get_the_tags_when_there_are_some(tags, expected):
+    hook = _TagsSeenByAsyncHooks()
+    await _counter_builder().with_tags(tags).with_hooks(hook).build().astep()
+    assert hook.calls == [("pre_run_execute_call", expected), ("pre_run_step", expected)]
+
+
+def test_streaming_step_hooks_get_the_tags():
+    hook = _TagsSeenByHooks()
+    app = _stream_builder(_stream_counter).with_tags({"env": "prod"}).with_hooks(hook).build()
+    _, container = app.stream_result(halt_after=["stream"])
+    for _ in container:
+        pass
+    assert ("pre_run_step", {"env": "prod"}) in hook.calls
+
+
+async def test_async_streaming_step_hooks_get_the_tags():
+    hook = _TagsSeenByAsyncHooks()
+    app = _stream_builder(_astream_counter).with_tags({"env": "prod"}).with_hooks(hook).build()
+    _, container = await app.astream_result(halt_after=["stream"])
+    async for _ in container:
+        pass
+    assert ("pre_run_step", {"env": "prod"}) in hook.calls
+
+
+def test_run_hooks_that_predate_tags_still_work_for_tagged_apps_with_future_kwargs():
+    # Hooks take **future_kwargs, so a tagged app's extra argument is accepted
+    class _Hook(PreRunStepHook):
+        def pre_run_step(self, *, action, **future_kwargs: Any):
+            self.action = action.name
+
+    hook = _Hook()
+    _counter_builder().with_tags({"env": "prod"}).with_hooks(hook).build().step()
+    assert hook.action == "counter"

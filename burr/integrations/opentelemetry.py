@@ -111,6 +111,15 @@ def convert_to_otel_attribute(attr: Any):
         return str(attr)
 
 
+# Application tags (see ApplicationBuilder.with_tags) are set as one attribute per tag name
+TAG_ATTRIBUTE_PREFIX = "burr.app.tag."
+
+
+def _set_tag_attributes(span: trace.Span, tags: Optional[Dict[str, str]]):
+    for name, value in (tags or {}).items():
+        span.set_attribute(TAG_ATTRIBUTE_PREFIX + name, value)
+
+
 def _exit_span(exc: Optional[Exception] = None):
     """Ditto with _enter_span, but for exiting the span. Pops the token off the stack and detaches the context."""
     stack = token_stack.get()[:]
@@ -200,10 +209,13 @@ class OpenTelemetryBridge(
         self,
         *,
         method: ExecuteMethod,
+        tags: Optional[Dict[str, str]] = None,
         **future_kwargs: Any,
     ):
         # TODO -- handle links -- we need to wire this through
-        _enter_span(method.value, self.tracer)
+        span = _enter_span(method.value, self.tracer)
+        # On the root span only, so they aren't repeated on every step
+        _set_tag_attributes(span, tags)
 
     def do_log_attributes(
         self,
@@ -405,6 +417,8 @@ class OpenTelemetryTracker(
         )
         tracker_context.set(self.burr_tracker)
         span = _enter_span(action.name, self.tracer)
+        # This tracker has no execute-call span, so each step span carries the app's tags
+        _set_tag_attributes(span, future_kwargs.get("tags"))
         cache_span(
             span,
             FullSpanContext(
