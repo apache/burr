@@ -38,7 +38,7 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings
 from tortoise import functions, transactions
 from tortoise.contrib.fastapi import RegisterTortoise
-from tortoise.expressions import Q
+from tortoise.expressions import Q, Subquery
 
 from burr import system
 from burr.tracking.common.models import (
@@ -46,6 +46,7 @@ from burr.tracking.common.models import (
     S3ApplicationMetadataModel,
     TagAssertionModel,
 )
+from burr.tracking.common.tags import TagFilter, aggregate_tags
 from burr.tracking.server import schema
 from burr.tracking.server.backend import (
     BackendBase,
@@ -53,6 +54,7 @@ from burr.tracking.server.backend import (
     EventDrivenBackendMixin,
     IndexingBackendMixin,
     SnapshottingBackendMixin,
+    TagsBackendMixin,
 )
 from burr.tracking.server.s3 import settings, utils
 from burr.tracking.server.s3.models import (
@@ -117,6 +119,22 @@ def _classify(filename: str) -> FileType:
     if filename.endswith("log.jsonl"):
         return "log"
     return "other"
+
+
+# Sorts after any character a tag value can hold, so ``value < prefix + _MAX_CHAR`` bounds a prefix
+_MAX_CHAR = "\U0010ffff"
+
+
+def _tag_filter_query(tag_filter: TagFilter):
+    """The tag rows that match a filter. A prefix is a range on ``value`` rather than ``LIKE``,
+    which SQLite matches case-insensitively and which treats ``%`` and ``_`` as wildcards. The
+    range is case-sensitive, like the local backend, and can use the ``(name, value)`` index."""
+    query = ApplicationTag.filter(name=tag_filter.name)
+    if tag_filter.value is None:
+        return query
+    if tag_filter.prefix:
+        return query.filter(value__gte=tag_filter.value, value__lt=tag_filter.value + _MAX_CHAR)
+    return query.filter(value=tag_filter.value)
 
 
 def _read_tags(body: bytes, path: str) -> List[TagAssertionModel]:
@@ -260,6 +278,7 @@ class SQLiteS3Backend(
     IndexingBackendMixin,
     SnapshottingBackendMixin,
     EventDrivenBackendMixin,
+    TagsBackendMixin,
 ):
     def __init__(
         self,
@@ -709,13 +728,41 @@ class SQLiteS3Backend(
         limit: int = 100,
         offset: int = 0,
     ) -> Tuple[Sequence[schema.ApplicationSummary], int]:
+        return await self._list_apps(project_id, partition_key, (), limit, offset)
+
+    async def list_apps_by_tags(
+        self,
+        request: fastapi.Request,
+        project_id: str,
+        partition_key: Optional[str],
+        tag_filters: Sequence[TagFilter],
+        limit: int = 100,
+        offset: int = 0,
+    ) -> Tuple[Sequence[schema.ApplicationSummary], int]:
+        return await self._list_apps(project_id, partition_key, tag_filters, limit, offset)
+
+    async def _list_apps(
+        self,
+        project_id: str,
+        partition_key: Optional[str],
+        tag_filters: Sequence[TagFilter],
+        limit: int,
+        offset: int,
+    ) -> Tuple[Sequence[schema.ApplicationSummary], int]:
         # TODO -- distinctify between project name and project ID
         # Currently they're the same in the UI but we'll want to have them decoupled
-        app_query = (
-            Application.filter(project__name=project_id).order_by("-updated_at")
-            if partition_key is None
-            else Application.filter(project__name=project_id, partition_key=partition_key)
-        )
+        app_query = Application.filter(project__name=project_id)
+        if partition_key is not None:
+            app_query = app_query.filter(partition_key=partition_key)
+        # One subquery per filter, so an app matches each filter through any of its values
+        for tag_filter in tag_filters:
+            app_query = app_query.filter(
+                id__in=Subquery(
+                    _tag_filter_query(tag_filter).values("application_id"),
+                )
+            )
+        # Newest first, with the id breaking ties so pages don't overlap or skip apps
+        app_query = app_query.order_by("-updated_at", "-id")
 
         applications = (
             await app_query.annotate(
@@ -727,7 +774,7 @@ class SQLiteS3Backend(
             )
             .offset(offset)
             .limit(limit)
-            .prefetch_related("log_files", "project")
+            .prefetch_related("log_files", "project", "tags")
         )
         out = []
         for application in applications:
@@ -745,7 +792,10 @@ class SQLiteS3Backend(
                     num_steps=application.logfile_count
                     if application.logfile_count is not None
                     else 0,
-                    tags={},
+                    tags=aggregate_tags(
+                        ((tag.name, tag.value) for tag in application.tags),
+                        app_id=application.name,
+                    ),
                 )
             )
         total_app_count = await app_query.count()
