@@ -19,6 +19,7 @@
 writes, indexing tags from them, and filtering by tags."""
 
 import datetime
+import os
 
 import pytest
 
@@ -26,6 +27,9 @@ pytest.importorskip("aiobotocore")
 pytest.importorskip("tortoise")
 
 from burr.tracking.server.s3.backend import DataFile  # noqa: E402
+
+# The module-level app in run.py serves the built UI, which a source checkout does not have
+os.environ.setdefault("BURR_SERVE_STATIC", "false")
 
 NOW = datetime.datetime(2026, 12, 14, tzinfo=datetime.timezone.utc)
 PREFIX = "data/my-project/2026/12/14/18/03:21.123456+00:00/__none__/my-app"
@@ -359,3 +363,170 @@ async def test_event_driven_indexing_stores_tags(indexer, project, s3):
     s3.put(key, _metadata({"env": "prod"}), _POINTERS)
     await indexer._handle_s3_event(key, NOW)
     assert await _stored_tags("app") == {"env": ["prod"]}
+
+
+# --- listing and filtering ---
+
+LOCAL_DATA = {
+    "prod-v3": {"env": "prod", "prompt": "v3"},
+    "prod-v2": {"env": "prod", "prompt": "v2"},
+    "dev-v3": {"env": "dev", "prompt": "v3", "url": "http://localhost:8000"},
+    "Team": {"Team": "Search"},
+    "untagged": {},
+}
+
+
+@pytest.fixture
+async def indexed(indexer, project, s3):
+    keys = []
+    for i, (app_id, tags) in enumerate(LOCAL_DATA.items()):
+        key = _key(app_id, "metadata.json", minute=f"0{i}:00.000000+00:00")
+        s3.put(key, _metadata(tags), _POINTERS)
+        keys.append(key)
+    await _index(indexer, project, *keys)
+    return indexer
+
+
+async def _s3_list(backend, *filters, partition_key=None, limit=100, offset=0):
+    from burr.tracking.common.tags import parse_tag_filters
+
+    apps, total = await backend.list_apps_by_tags(
+        None, "my-project", partition_key, parse_tag_filters(filters), limit=limit, offset=offset
+    )
+    return {a.app_id for a in apps}, total
+
+
+def test_s3_backend_supports_tags():
+    from burr.tracking.server.backend import TagsBackendMixin
+    from burr.tracking.server.s3.backend import SQLiteS3Backend
+
+    assert issubclass(SQLiteS3Backend, TagsBackendMixin)
+
+
+@pytest.mark.asyncio
+async def test_s3_list_apps_returns_aggregated_tags(indexed, project, s3):
+    key = _key("prod-v2", "metadata.json", minute="59:00.000000+00:00")
+    s3.put(key, _metadata({"prompt": "v2.1"}), _POINTERS)
+    await _index(indexed, project, key)
+    apps, total = await indexed.list_apps(None, "my-project", None)
+    assert total == len(LOCAL_DATA)
+    tags = {a.app_id: a.tags for a in apps}
+    assert tags["prod-v2"] == {"env": ["prod"], "prompt": ["v2", "v2.1"]}
+    assert tags["untagged"] == {}
+
+
+FILTER_CASES = [
+    (["env:prod"], {"prod-v3", "prod-v2"}),
+    (["env:prod", "prompt:v3"], {"prod-v3"}),
+    (["env:*"], {"prod-v3", "prod-v2", "dev-v3"}),
+    (["url:http://*"], {"dev-v3"}),
+    (["prompt:v*"], {"prod-v3", "prod-v2", "dev-v3"}),
+    (["prompt:v3*", "env:d*"], {"dev-v3"}),
+    (["env:Prod"], set()),
+    (["env:P*"], set()),
+    (["Team:s*"], set()),  # prefixes are case-sensitive, as locally
+    (["Team:S*"], {"Team"}),
+    (["team:*"], set()),
+    (["missing:*"], set()),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filters, expected", FILTER_CASES)
+async def test_s3_tag_filters(indexed, filters, expected):
+    app_ids, total = await _s3_list(indexed, *filters)
+    assert app_ids == expected
+    assert total == len(expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("filters, expected", FILTER_CASES)
+async def test_s3_and_local_backends_agree_on_tag_filters(indexed, tmp_path, filters, expected):
+    from burr.tracking.common.tags import TAGS_FILENAME, TagAssertion
+    from burr.tracking.server.backend import LocalBackend
+
+    for app_id, tags in LOCAL_DATA.items():
+        app_dir = tmp_path / "my-project" / app_id
+        app_dir.mkdir(parents=True)
+        (app_dir / "log.jsonl").write_text("")  # the tracker always writes one
+        (app_dir / TAGS_FILENAME).write_text(
+            "".join(TagAssertion(name=n, value=v).to_json_line() for n, v in tags.items())
+        )
+    local = await _s3_list(LocalBackend(path=str(tmp_path)), *filters)
+    assert await _s3_list(indexed, *filters) == local
+
+
+@pytest.mark.asyncio
+async def test_s3_prefix_filter_does_not_treat_like_wildcards_specially(indexer, project, s3):
+    for app_id, value in [("pct", "50%_off"), ("other", "50xyoff")]:
+        key = _key(app_id, "metadata.json")
+        s3.put(key, _metadata({"promo": value}), _POINTERS)
+        await _index(indexer, project, key)
+    assert (await _s3_list(indexer, "promo:50%*"))[0] == {"pct"}
+    assert (await _s3_list(indexer, "promo:50%_*"))[0] == {"pct"}
+
+
+@pytest.mark.asyncio
+async def test_s3_filter_matches_any_value_of_a_multi_valued_tag(indexed, project, s3):
+    key = _key("prod-v2", "metadata.json", minute="59:00.000000+00:00")
+    s3.put(key, _metadata({"prompt": "v3"}), _POINTERS)
+    await _index(indexed, project, key)
+    assert (await _s3_list(indexed, "prompt:v2"))[0] == {"prod-v2"}
+    # both filters match, through different values
+    assert (await _s3_list(indexed, "prompt:v2", "env:prod"))[0] == {"prod-v2"}
+
+
+@pytest.mark.asyncio
+async def test_s3_tag_filter_applies_before_paging(indexed):
+    seen = set()
+    for offset in range(3):
+        app_ids, total = await _s3_list(indexed, "env:*", limit=1, offset=offset)
+        assert total == 3
+        seen |= app_ids
+    assert seen == {"prod-v3", "prod-v2", "dev-v3"}
+
+
+@pytest.mark.asyncio
+async def test_s3_tag_filter_respects_the_partition_key(indexer, project, s3):
+    a, b = _key("a-app", "metadata.json", pk="a"), _key("b-app", "metadata.json", pk="b")
+    s3.put(a, _metadata({"env": "prod"}), _POINTERS)
+    s3.put(b, _metadata({"env": "prod"}), _POINTERS)
+    await _index(indexer, project, a, b)
+    assert await _s3_list(indexer, "env:prod", partition_key="a") == ({"a-app"}, 1)
+
+
+@pytest.mark.asyncio
+async def test_s3_listing_with_a_partition_key_pages_in_a_stable_order(indexer, project, s3):
+    keys = [
+        _key(f"app{i}", "metadata.json", pk="a", minute=f"0{i}:00.000000+00:00") for i in range(5)
+    ]
+    for key in keys:
+        s3.put(key, _metadata({}), _POINTERS)
+    await _index(indexer, project, *keys)
+    pages = []
+    for offset in range(5):
+        apps, _ = await indexer.list_apps(None, "my-project", "a", limit=1, offset=offset)
+        pages.extend(a.app_id for a in apps)
+    # every app exactly once: no page repeats or skips one
+    assert sorted(pages) == [f"app{i}" for i in range(5)]
+    assert len(pages) == 5
+
+
+@pytest.mark.asyncio
+async def test_apps_route_filters_by_tags_on_the_s3_backend(indexed, monkeypatch):
+    import httpx
+
+    from burr.tracking.server import run
+
+    monkeypatch.setattr(run, "backend", indexed)
+    app = run.create_burr_ui_app(serve_static=False)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get(
+            "/api/v0/my-project/__none__/apps", params={"tag": ["env:prod", "prompt:v3*"]}
+        )
+    assert response.status_code == 200, response.text
+    apps = response.json()["applications"]
+    assert [(a["app_id"], a["tags"]) for a in apps] == [
+        ("prod-v3", {"env": ["prod"], "prompt": ["v3"]})
+    ]
