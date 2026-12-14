@@ -124,8 +124,13 @@ Stored tags are only ever added to. When you build an application again with the
 (for example, to resume it), its new tags are added to the stored ones. If a tag gets a new value,
 the application then has both values, so a name maps to a list of values: ``{"env": ["dev",
 "prod"]}``. Building the application without a tag, or without any tags, keeps the stored ones.
-Applications forked from another one, or launched from inside a step (for example, by
-:ref:`parallelism <parallelism>`), don't inherit the tags.
+
+Sub-applications that :ref:`parallelism <parallelism>` launches (``MapStates``, ``MapActions``,
+``MapActionsAndStates`` and ``map_reduce_action``) inherit their parent's tags, like the tracker.
+Override ``sub_application_tags()`` on the action to return ``None`` (no tags) or other tags
+instead. With the task-level API, pass ``tags=context.tags`` to a ``SubGraphTask`` to inherit
+them. Applications forked from another one, or built by hand inside a step, don't inherit tags,
+and an action can read its application's tags from ``__context.tags``.
 
 The Burr UI shows each tag value in the app list, and clicking one lists only the apps with it. The
 REST API (``?tag=...``, repeatable) and the MCP endpoint's ``list_apps`` (``tags=[...]``) take
