@@ -133,25 +133,24 @@ async def lifespan(app: FastAPI):
     # Download if it does it
     # For now we do this before the lifespan
     await download_snapshot()
-    # No yield from allowed
-    await backend.lifespan(app).__anext__()
-    await sync_index()  # this will trigger the repeat every N seconds
-    await save_snapshot()  # this will trigger the repeat every N seconds
-    # Start event consumer for event-driven tracking when configured
-    event_consumer_task = None
-    if isinstance(backend, EventDrivenBackendMixin) and backend.is_event_driven():
-        event_consumer_task = asyncio.create_task(backend.start_event_consumer())
-    global initialized
-    initialized = True
-    yield
-    # Graceful shutdown: cancel event consumer task
-    if event_consumer_task is not None:
-        event_consumer_task.cancel()
-        try:
-            await event_consumer_task
-        except asyncio.CancelledError:
-            pass
-    await backend.lifespan(app).__anext__()
+    # The backend's lifespan stays open while the server runs, and closes at shutdown
+    async with asynccontextmanager(backend.lifespan)(app):
+        await sync_index()  # this will trigger the repeat every N seconds
+        await save_snapshot()  # this will trigger the repeat every N seconds
+        # Start event consumer for event-driven tracking when configured
+        event_consumer_task = None
+        if isinstance(backend, EventDrivenBackendMixin) and backend.is_event_driven():
+            event_consumer_task = asyncio.create_task(backend.start_event_consumer())
+        global initialized
+        initialized = True
+        yield
+        # Graceful shutdown: cancel event consumer task
+        if event_consumer_task is not None:
+            event_consumer_task.cancel()
+            try:
+                await event_consumer_task
+            except asyncio.CancelledError:
+                pass
 
 
 def _get_app_spec() -> BackendSpec:
