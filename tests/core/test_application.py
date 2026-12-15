@@ -5136,3 +5136,45 @@ def test_initialize_from_applies_override_state_values():
     app = builder.build()
 
     assert app.state["x"] == 100
+
+
+def _persisting_builder(persister, **builder_kwargs):
+    return (
+        ApplicationBuilder()
+        .with_actions(counter=base_counter_action)
+        .with_transitions(("counter", "counter", default))
+        .with_entrypoint("counter")
+        .with_state(counter=0)
+        .with_identifiers(**builder_kwargs)
+        .with_state_persister(persister)
+    )
+
+
+def test_builder_reuse_registers_one_persister_hook_per_application():
+    """Building twice from one builder must not stack persister hooks on later apps,
+    which made each step save twice and violate the persister's primary key."""
+    persister = SQLLitePersister(db_path=":memory:", table_name="reuse")
+    persister.initialize()
+    builder = _persisting_builder(persister, app_id="reuse-app")
+    builder.build()
+    app = builder.build()
+    app.step()
+    assert persister.load("", "reuse-app").get("sequence_id") == 0
+
+
+@pytest.mark.asyncio
+async def test_builder_reuse_registers_one_async_persister_hook_per_application():
+    persister = AsyncInMemoryPersister()
+    builder = (
+        ApplicationBuilder()
+        .with_actions(counter=base_counter_action_async)
+        .with_transitions(("counter", "counter", default))
+        .with_entrypoint("counter")
+        .with_state(counter=0)
+        .with_identifiers(app_id="reuse-app")
+        .with_state_persister(persister)
+    )
+    await builder.abuild()
+    app = await builder.abuild()
+    hooks = [a for a in app._adapter_set.adapters if isinstance(a, PersisterHookAsync)]
+    assert len(hooks) == 1
