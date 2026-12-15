@@ -36,6 +36,11 @@ To run just the application, you can run:
 python application.py
 ```
 
+The application is tracked in the `demo_counter` project and tagged with `example` and
+`count_up_to` (see `.with_tags(...)` in `application.py`). Run `burr` to start the UI, open the
+project, and filter the app list by a tag, for example `example:hello-world-counter` or
+`count_up_to:*`.
+
 To run the streamlit app, you can run:
 
 ```bash
