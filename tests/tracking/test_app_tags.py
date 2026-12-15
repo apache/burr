@@ -17,6 +17,7 @@
 
 import json
 import os
+from importlib.resources import files
 
 import pytest
 from fastapi.testclient import TestClient
@@ -325,6 +326,26 @@ async def test_local_backend_subclass_overriding_app_summaries_applies_to_tag_fi
     apps, _ = await hides_dev.list_apps(None, PROJECT, None)
     assert "dev-v3" not in {a.app_id for a in apps}
     assert (await _list_by_tags(hides_dev, "env:*"))[0] == {"prod-v3", "prod-v2"}
+
+
+@pytest.mark.asyncio
+async def test_shipped_counter_demo_data_is_tagged():
+    # ``burr`` copies this demo data for the UI. Regenerating it without tags would leave the tags
+    # column and its filters with nothing to show.
+    demo_data = str(files("burr").joinpath("tracking/server/demo_data"))
+    backend = LocalBackend(path=demo_data)
+    apps, _ = await backend.list_apps(None, "demo_counter", None)
+    assert {a.app_id: a.tags for a in apps} == {
+        "count-to-1": {"size": ["small"], "count_to": ["1"]},
+        "count-to-10": {"size": ["small"], "count_to": ["10"]},
+        "count-to-42": {"size": ["large"], "count_to": ["42"]},
+        "count-to-50": {"size": ["large"], "count_to": ["50"]},
+        "count-to-100": {"size": ["large"], "count_to": ["100"]},
+    }
+    large, total = await backend.list_apps_by_tags(
+        None, "demo_counter", None, parse_tag_filters(["size:large"])
+    )
+    assert ({a.app_id for a in large}, total) == ({"count-to-42", "count-to-50", "count-to-100"}, 3)
 
 
 @pytest.fixture
