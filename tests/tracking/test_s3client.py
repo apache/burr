@@ -15,24 +15,21 @@
 # specific language governing permissions and limitations
 # under the License.
 
-import sys
 import threading
-import time
-import types
 
 import pytest
 
-# The tracking client imports boto3 at module import time. These tests only
-# exercise the thread/return behavior of the decorator, so a stub is enough.
-sys.modules.setdefault("boto3", types.ModuleType("boto3"))
+pytest.importorskip("boto3")
 
 from burr.tracking.s3client import fire_and_forget
 
 
 class TestFireAndForget:
-    def test_non_blocking_runs_method_once(self):
+    def test_non_blocking_does_not_wait_for_background_method(self):
         calls = []
-        done = threading.Event()
+        entered = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
 
         class Dummy:
             non_blocking = True
@@ -40,15 +37,22 @@ class TestFireAndForget:
             @fire_and_forget
             def upload(self, value):
                 calls.append(value)
-                done.set()
+                entered.set()
+                release.wait(timeout=2)
+                finished.set()
 
         assert Dummy().upload("step_1") is None
-        assert done.wait(timeout=1)
-        time.sleep(0.1)
+        assert entered.wait(timeout=1)
+        assert not finished.is_set()
+        assert calls == ["step_1"]
+        release.set()
+        assert finished.wait(timeout=1)
         assert calls == ["step_1"]
 
     def test_blocking_runs_method_once_and_returns_result(self):
         calls = []
+        caller = threading.get_ident()
+        execution_threads = []
 
         class Dummy:
             non_blocking = False
@@ -56,13 +60,19 @@ class TestFireAndForget:
             @fire_and_forget
             def upload(self, value):
                 calls.append(value)
+                execution_threads.append(threading.get_ident())
                 return value.upper()
 
         assert Dummy().upload("step_1") == "STEP_1"
         assert calls == ["step_1"]
+        assert execution_threads == [caller]
 
-    def test_non_blocking_logs_and_swallows_exception(self, caplog):
+    def test_non_blocking_logs_and_swallows_exception(self, monkeypatch):
         done = threading.Event()
+        logged = threading.Event()
+
+        def record_exception(*args, **kwargs):
+            logged.set()
 
         class Dummy:
             non_blocking = True
@@ -72,10 +82,10 @@ class TestFireAndForget:
                 done.set()
                 raise RuntimeError("boom")
 
-        Dummy().upload()
+        monkeypatch.setattr("burr.tracking.s3client.logger.exception", record_exception)
+        assert Dummy().upload() is None
         assert done.wait(timeout=1)
-        time.sleep(0.1)
-        assert "fire-and-forget" in caplog.text
+        assert logged.wait(timeout=1)
 
 
 if __name__ == "__main__":
