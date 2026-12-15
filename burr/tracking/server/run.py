@@ -17,6 +17,7 @@
 
 import asyncio
 import importlib
+import importlib.metadata
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -187,6 +188,47 @@ if app_spec.snapshotting:
         wait_first=True,
         logger=logger,
     )(save_snapshot)
+
+
+def _mount_mcp(ui_app: FastAPI) -> None:
+    """Serves the MCP endpoint at /mcp, depending on these environment variables:
+
+    - ``BURR_MCP_ENABLED``: ``false`` (default) never serves it, ``true`` serves it and fails at
+      startup if mcp>=2 isn't installed.
+    - ``BURR_MCP_GROUPS``: comma-separated tool groups, ``inspect`` (default) and/or ``annotate``.
+    - ``BURR_MCP_MAX_CHARS``: the most characters of any one value a tool returns, which callers
+      cannot raise. Unset (default) means no limit.
+    """
+    setting = os.getenv("BURR_MCP_ENABLED", "false").lower()
+    if setting not in ("true", "false"):
+        raise ValueError(f"BURR_MCP_ENABLED must be true or false, not {setting!r}")
+    if setting == "false":
+        return
+    try:
+        found = importlib.metadata.version("mcp")
+    except importlib.metadata.PackageNotFoundError:
+        found = None
+    if found is None or int(found.split(".")[0]) < 2:
+        hint = "Burr's MCP endpoint needs mcp>=2: pip install 'apache-burr[mcp]'"
+        raise RuntimeError(hint if found is None else f"{hint} (found mcp {found})")
+
+    from burr.tracking.server.mcp_endpoint import mount_mcp
+
+    groups = [g.strip() for g in os.getenv("BURR_MCP_GROUPS", "inspect").split(",") if g.strip()]
+    if not groups:
+        raise ValueError("BURR_MCP_GROUPS is empty; to turn MCP off, set BURR_MCP_ENABLED=false")
+    max_chars = os.getenv("BURR_MCP_MAX_CHARS")
+    if max_chars is not None and (not max_chars.isdigit() or int(max_chars) < 1):
+        raise ValueError(f"BURR_MCP_MAX_CHARS must be a positive integer, not {max_chars!r}")
+    if "annotate" in groups and not isinstance(backend, AnnotationsBackendMixin):
+        logger.warning(
+            "Not serving the annotate tools: %s has no annotations", type(backend).__name__
+        )
+        groups.remove("annotate")
+        if not groups:
+            return
+    mount_mcp(ui_app, backend, groups, max_chars_limit=int(max_chars) if max_chars else None)
+    logger.info("Serving MCP at /mcp (tool groups: %s)", ", ".join(groups))
 
 
 def create_burr_ui_app(serve_static: bool = SERVE_STATIC) -> FastAPI:
@@ -366,6 +408,9 @@ def create_burr_ui_app(serve_static: bool = SERVE_STATIC) -> FastAPI:
     ui_app.include_router(deep_researcher.router, prefix="/api/v0/deep_researcher")
     ui_app.include_router(counter.router, prefix="/api/v0/counter")
 
+    # Before the React catch-all route below
+    _mount_mcp(ui_app)
+
     if serve_static:
         base_asset_directory = str(files("burr").joinpath("tracking/server/build"))
         assets_directory = os.path.join(base_asset_directory, "assets")
@@ -432,6 +477,9 @@ def mount_burr_ui(
 ) -> FastAPI:
     """Mount the Burr UI inside another FastAPI app.
 
+    The Burr UI's startup and shutdown run inside the parent app's lifespan, so this
+    must be called before the parent app starts.
+
     :param parent_app: The parent FastAPI application to mount onto.
     :param path: URL path prefix for the Burr UI. Defaults to "/burr".
     :param name: Name for the mounted sub-application. Defaults to "burr-ui".
@@ -441,6 +489,18 @@ def mount_burr_ui(
     """
     ui_app = create_burr_ui_app(serve_static=serve_static)
     parent_app.mount(path, ui_app, name=name)
+
+    # Starlette does not run the lifespan of a mounted app, so without this the backend
+    # never starts and /ready keeps returning 503.
+    parent_lifespan = parent_app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan_with_burr_ui(app: FastAPI):
+        async with ui_app.router.lifespan_context(ui_app):
+            async with parent_lifespan(app) as state:
+                yield state
+
+    parent_app.router.lifespan_context = lifespan_with_burr_ui
     return ui_app
 
 

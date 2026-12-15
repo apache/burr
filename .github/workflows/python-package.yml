@@ -48,8 +48,7 @@ jobs:
         run: pre-commit run --all-files
 
   test:
-    # Pinned: setup-python has no Python 3.9 build for ubuntu-latest (26.04).
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -70,15 +69,14 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install -e ".[tests,tracking-client,tracking-server,graphviz]"
+          python -m pip install -e ".[tests,tracking-client,tracking-server,graphviz,mcp]"
 
       - name: Run tests
         run: |
           python -m pytest tests --ignore=tests/integrations/persisters --ignore=tests/integrations/test_bip0042_bedrock.py
 
   test-tracking-server-s3:
-    # Pinned: setup-python has no Python 3.9 build for ubuntu-latest (26.04).
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -101,8 +99,7 @@ jobs:
           python -m pytest tests/tracking/test_bip0042_s3_buffering.py -v
 
   test-bedrock:
-    # Pinned: setup-python has no Python 3.9 build for ubuntu-latest (26.04).
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -138,10 +135,14 @@ jobs:
         working-directory: ./examples
         run: |
           python -m pytest validate_examples.py
+      - name: Test ml-training example
+        working-directory: ./examples/ml-training
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pytest test_ml_training.py
 
   test-persister-dbs:
-    # Pinned: setup-python has no Python 3.9 build for ubuntu-latest (26.04).
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     services:
       mongodb:
         image: mongo:7.0
@@ -157,6 +158,15 @@ jobs:
         image: redis:7
         ports:
           - 6379:6379
+      aerospike:
+        image: aerospike/aerospike-server:8.1.2.4
+        ports:
+          - 3000:3000
+        options: >-
+          --health-cmd "asinfo -v build"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
     strategy:
       fail-fast: false
       matrix:
