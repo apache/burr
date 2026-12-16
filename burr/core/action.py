@@ -803,11 +803,9 @@ class Condition(Function):
         against an allowlist at call time, and then *interprets* the validated tree directly.
         :func:`eval` is never invoked on the parsed tree.
 
-        Use ``safe_expr`` for operator-controlled configuration that is less trusted than
-        executable Python, such as a YAML-driven graph definition. It prevents arbitrary
-        code execution but is not a tenant sandbox or resource-isolation boundary; do not
-        pass attacker-authored expressions to either expression API. Use ``expr`` when the
-        expression is authored by a developer and checked in.
+        Use ``safe_expr`` when the expression string comes from a less-trusted source --
+        for example a dashboard rule editor, a YAML-driven graph definition, or any user
+        input. Use ``expr`` when the expression is authored by a developer and checked in.
 
         The allowed grammar is intentionally small:
 
