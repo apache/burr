@@ -86,16 +86,20 @@ class TagAssertion:
 
 
 def aggregate_tags(
-    assertions: Iterable[Union[TagAssertion, Tuple[str, str]]], app_id: Optional[str] = None
+    assertions: Iterable[Union[TagAssertion, Tuple[str, str]]],
+    app_id: Optional[str] = None,
+    max_pairs: Optional[int] = MAX_AGGREGATED_TAG_PAIRS,
 ) -> Dict[str, List[str]]:
     """Collapses assertions into an app's tags: names to their sorted, distinct values.
 
-    Names are sorted too, so the result is deterministic. If there are more than
-    ``MAX_AGGREGATED_TAG_PAIRS`` distinct pairs, the first ones in sorted order are kept and a
-    warning is logged.
+    Names are sorted too, so the result is deterministic. If there are more than ``max_pairs``
+    distinct pairs, the first ones in sorted order are kept and a warning is logged.
 
     :param assertions: Assertions, or ``(name, value)`` pairs.
     :param app_id: Only used in the warning.
+    :param max_pairs: How many pairs to keep. ``None`` keeps every pair: use that for tags that
+        filters are matched against, so a filter sees all of them, and cap with
+        :func:`cap_tags` only what is returned.
     """
     pairs = set()
     for assertion in assertions:
@@ -104,18 +108,32 @@ def aggregate_tags(
         else:
             pairs.add(tuple(assertion))
     ordered = sorted(pairs)
-    if len(ordered) > MAX_AGGREGATED_TAG_PAIRS:
+    if max_pairs is not None and len(ordered) > max_pairs:
         logger.warning(
             "Application %s has %d distinct tags; returning the first %d.",
             app_id if app_id is not None else "<unknown>",
             len(ordered),
-            MAX_AGGREGATED_TAG_PAIRS,
+            max_pairs,
         )
-        ordered = ordered[:MAX_AGGREGATED_TAG_PAIRS]
+        ordered = ordered[:max_pairs]
     out: Dict[str, List[str]] = {}
     for name, value in ordered:
         out.setdefault(name, []).append(value)
     return out
+
+
+def cap_tags(
+    tags: Mapping[str, Sequence[str]], app_id: Optional[str] = None
+) -> Dict[str, List[str]]:
+    """Caps an app's aggregated tags at ``MAX_AGGREGATED_TAG_PAIRS`` pairs, keeping the first
+    ones in sorted order, as :func:`aggregate_tags` does.
+
+    :param tags: Tag names to their values.
+    :param app_id: Only used in the warning.
+    """
+    return aggregate_tags(
+        ((name, value) for name, values in tags.items() for value in values), app_id=app_id
+    )
 
 
 def read_tag_lines(text: str, origin: str = "<tags>") -> List[TagAssertion]:

@@ -457,6 +457,52 @@ async def test_s3_and_local_backends_agree_on_tag_filters(indexed, tmp_path, fil
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("filters", [["zz:hit"], ["zz:h*"], ["zz:*"]])
+async def test_s3_and_local_backends_agree_past_the_tag_cap(
+    indexer, project, s3, tmp_path, filters
+):
+    # "many" has more pairs than are returned, and the matching tag sorts after the cut-off. Both
+    # backends must still find it, and both must return the same capped tags.
+    from burr.tracking.common.tags import (
+        MAX_AGGREGATED_TAG_PAIRS,
+        TAGS_FILENAME,
+        TagAssertion,
+        parse_tag_filters,
+    )
+    from burr.tracking.server.backend import LocalBackend
+
+    data = {
+        "many": {**{f"n{i:04d}": "v" for i in range(MAX_AGGREGATED_TAG_PAIRS + 64)}, "zz": "hit"},
+        "few": {"zz": "hit"},
+    }
+    keys = []
+    for i, (app_id, tags) in enumerate(data.items()):
+        key = _key(app_id, "metadata.json", minute=f"0{i}:00.000000+00:00")
+        s3.put(key, _metadata(tags), _POINTERS)
+        keys.append(key)
+        app_dir = tmp_path / "my-project" / app_id
+        app_dir.mkdir(parents=True)
+        (app_dir / "log.jsonl").write_text("")
+        (app_dir / TAGS_FILENAME).write_text(
+            "".join(TagAssertion(name=n, value=v).to_json_line() for n, v in tags.items())
+        )
+    await _index(indexer, project, *keys)
+
+    returned = {}
+    for backend in (indexer, LocalBackend(path=str(tmp_path))):
+        apps, total = await backend.list_apps_by_tags(
+            None, "my-project", None, parse_tag_filters(filters)
+        )
+        assert {a.app_id for a in apps} == {"many", "few"}
+        assert total == 2
+        returned[type(backend).__name__] = {a.app_id: a.tags for a in apps}
+    many = returned["LocalBackend"]["many"]
+    assert sum(len(v) for v in many.values()) == MAX_AGGREGATED_TAG_PAIRS
+    assert "zz" not in many
+    assert returned["LocalBackend"] == returned["SQLiteS3Backend"]
+
+
+@pytest.mark.asyncio
 async def test_s3_prefix_filter_does_not_treat_like_wildcards_specially(indexer, project, s3):
     for app_id, value in [("pct", "50%_off"), ("other", "50xyoff")]:
         key = _key(app_id, "metadata.json")

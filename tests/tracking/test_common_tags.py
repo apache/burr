@@ -26,6 +26,7 @@ from burr.tracking.common.tags import (
     TagFilter,
     TagFilterError,
     aggregate_tags,
+    cap_tags,
     parse_tag_filter,
     parse_tag_filters,
     read_tag_lines,
@@ -129,6 +130,21 @@ def test_aggregate_at_cap_does_not_warn(caplog):
         result = aggregate_tags(pairs)
     assert len(result) == MAX_AGGREGATED_TAG_PAIRS
     assert caplog.text == ""
+
+
+def test_aggregate_without_a_cap_keeps_every_pair(caplog):
+    pairs = [(f"n{i:04d}", "v") for i in range(MAX_AGGREGATED_TAG_PAIRS + 10)]
+    with caplog.at_level(logging.WARNING):
+        result = aggregate_tags(pairs, max_pairs=None)
+    assert len(result) == MAX_AGGREGATED_TAG_PAIRS + 10
+    assert caplog.text == ""
+
+
+def test_cap_tags_keeps_the_first_pairs_in_sorted_order():
+    tags = {"b": ["2", "1"], "a": [f"v{i:04d}" for i in range(MAX_AGGREGATED_TAG_PAIRS)]}
+    result = cap_tags(tags, app_id="my-app")
+    assert result == {"a": [f"v{i:04d}" for i in range(MAX_AGGREGATED_TAG_PAIRS)]}
+    assert cap_tags({"b": ["2", "1"]}) == {"b": ["1", "2"]}
 
 
 # --- read_tag_lines ---

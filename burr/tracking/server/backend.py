@@ -32,7 +32,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from burr.tracking.common import models
 from burr.tracking.common.models import ChildApplicationModel
-from burr.tracking.common.tags import TAGS_FILENAME, TagFilter, aggregate_tags, read_tag_lines
+from burr.tracking.common.tags import (
+    TAGS_FILENAME,
+    TagFilter,
+    aggregate_tags,
+    cap_tags,
+    read_tag_lines,
+)
 from burr.tracking.server import schema
 from burr.tracking.server.schema import (
     AnnotationCreate,
@@ -485,14 +491,18 @@ class LocalBackend(BackendBase, AnnotationsBackendMixin, TagsBackendMixin):
         if not os.path.exists(tags_path):
             return {}
         async with aiofiles.open(tags_path, encoding="utf-8", errors="replace") as f:
-            return aggregate_tags(read_tag_lines(await f.read(), origin=tags_path), app_id=app_id)
+            # Uncapped, so filters see every tag: _list_apps caps what it returns
+            return aggregate_tags(
+                read_tag_lines(await f.read(), origin=tags_path), app_id=app_id, max_pairs=None
+            )
 
     async def _iter_app_summaries(
         self, project_id: str, partition_key: Optional[str]
     ) -> AsyncIterator[ApplicationSummary]:
         """Yields every app in the project (and partition, if given), in no particular order.
         ``list_apps`` and ``list_apps_by_tags`` both list from this, so a subclass can override it
-        to change which apps either one shows."""
+        to change which apps either one shows. Each summary has all of the app's tags, uncapped:
+        filters are matched against them, and only the returned page is capped."""
         project_filepath = os.path.join(self.path, project_id)
         if not os.path.exists(project_filepath):
             return
@@ -560,7 +570,12 @@ class LocalBackend(BackendBase, AnnotationsBackendMixin, TagsBackendMixin):
         ]
         out = sorted(out, key=lambda x: x.last_written, reverse=True)
         # TODO -- actually only get the most recent ones rather than reading everything, this is inefficient
-        return out[offset : offset + limit], len(out)
+        # Filters matched every tag above; only the returned tags are capped, as on S3
+        page = [
+            summary.model_copy(update={"tags": cap_tags(summary.tags, app_id=summary.app_id)})
+            for summary in out[offset : offset + limit]
+        ]
+        return page, len(out)
 
     async def get_application_logs(
         self, request: fastapi.Request, project_id: str, app_id: str, partition_key: Optional[str]
