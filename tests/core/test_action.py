@@ -852,6 +852,92 @@ def test_safe_expr_state_values_measured_before_walks():
     assert _eval_value(Condition.safe_expr("sum(x)"), {"x": list(range(10))}) == 45
 
 
+def test_safe_expr_int_width_bounded_for_unary_and_builtin_results():
+    # The width cap holds for every way of producing an int, not only arithmetic
+    wide = 2**4095  # 4096 bits: allowed
+    assert _eval_value(Condition.safe_expr("-x"), {"x": wide}) == -wide
+    assert _eval_value(Condition.safe_expr("abs(x)"), {"x": -wide}) == wide
+    with pytest.raises(ValueError, match="wider than 4096 bits"):
+        Condition.safe_expr("-x").run(State({"x": 2**5000}))
+    with pytest.raises(ValueError, match="wider than 4096 bits"):
+        Condition.safe_expr("abs(x)").run(State({"x": -(2**5000)}))
+    with pytest.raises(ValueError, match="wider than 4096 bits"):
+        Condition.safe_expr("max(x, 1)").run(State({"x": 2**5000}))
+    with pytest.raises(ValueError, match="wider than 4096 bits"):
+        Condition.safe_expr("int('9' * 1234) > 0").run(State({}))
+    # int() of a string too long for any 4096-bit value is rejected before converting
+    with pytest.raises(ValueError, match="int\\(\\) argument too long"):
+        Condition.safe_expr("int('9' * 4300) > 0").run(State({}))
+    with pytest.raises(ValueError, match="int\\(\\) argument too long"):
+        Condition.safe_expr("int(s) > 0").run(State({"s": b"1" * 5000}))
+    # Ordinary conversions still work, including the widest allowed value in base 2
+    assert _eval_value(Condition.safe_expr("int(s)"), {"s": "42"}) == 42
+    assert _eval_value(Condition.safe_expr("int('1' * 4096, 2) > 0"), {}) is True
+    assert _eval_value(Condition.safe_expr("sum(x)"), {"x": [wide, -wide]}) == 0
+
+
+def test_safe_expr_str_of_wide_ints_bounded_by_printed_width():
+    # An int counts as the digits str() prints, so a container of wide ints is
+    # bounded by its printed size rather than its element count
+    wide = 2**4095
+    start = time.perf_counter()
+    with pytest.raises(ValueError, match="longer than"):
+        Condition.safe_expr(f"len(str([[{wide}] * 10000] * 99)) > 0").run(State({}))
+    with pytest.raises(ValueError, match="more than 1000000 elements"):
+        Condition.safe_expr("len(str(x)) > 0").run(State({"x": [wide] * 1000}))
+    assert time.perf_counter() - start < 1.0
+    # Small ints still count 0, so element-count limits for them are unchanged
+    assert _eval_value(Condition.safe_expr("len([0] * 10000 * 100)"), {}) == 1_000_000
+    assert _eval_value(Condition.safe_expr("str([1, 'a', 2.5])"), {}) == "[1, 'a', 2.5]"
+    assert _eval_value(Condition.safe_expr("len(str(x)) > 0"), {"x": [wide] * 100}) is True
+
+
+def test_safe_expr_total_work_bounded_per_run():
+    # Each step is under the per-value cap, but repeating it up to the node cap
+    # would multiply the cost: the whole run() is charged instead
+    repeated = " and ".join(["len([0] * 10000 * 100) > 0"] * 31)
+    start = time.perf_counter()
+    with pytest.raises(ValueError, match="units of work"):
+        Condition.safe_expr(repeated).run(State({}))
+    walks = " and ".join(["x == y"] * 20)
+    big = [[0] * 99] * 10000
+    with pytest.raises(ValueError, match="units of work"):
+        Condition.safe_expr(walks).run(State({"x": big, "y": [[0] * 99] * 10000}))
+    assert time.perf_counter() - start < 1.0
+    # A few steps of that size are fine
+    assert _eval_value(Condition.safe_expr(" and ".join(["len([0] * 10000 * 100) > 0"] * 3)), {})
+
+
+def test_safe_expr_sum_with_a_sequence_start_charged_its_quadratic_cost():
+    start = time.perf_counter()
+    with pytest.raises(ValueError, match="units of work"):
+        Condition.safe_expr("len(sum([[0] * 99] * 10000, [])) > 0").run(State({}))
+    repeated = " and ".join(["len(sum([[0] * 99] * 10000, [])) > 0"] * 22)
+    with pytest.raises(ValueError, match="units of work"):
+        Condition.safe_expr(repeated).run(State({}))
+    assert time.perf_counter() - start < 1.0
+    # Concatenating with sum() still works at reasonable sizes
+    assert _eval_value(Condition.safe_expr("sum([[1], [2, 3]], [])"), {}) == [1, 2, 3]
+    assert _eval_value(Condition.safe_expr("sum([(1,), (2,)], ())"), {}) == (1, 2)
+    assert _eval_value(Condition.safe_expr("len(sum([[0] * 999] * 100, []))"), {}) == 99_900
+    assert _eval_value(Condition.safe_expr("sum([1, 2.5], 0.5)"), {}) == 4.0
+
+
+def test_safe_expr_membership_in_a_hashed_container_does_not_walk_it():
+    # in / not in on a dict or set hashes the left operand and does one lookup, so
+    # a large container on the right is fine, as on main
+    docs = {f"k{i}": "x" * 200_000 for i in range(6)}
+    assert _eval_value(Condition.safe_expr('"k1" in docs'), {"docs": docs}) is True
+    seen = set(range(2_000_000))
+    assert _eval_value(Condition.safe_expr("42 in seen"), {"seen": seen}) is True
+    assert _eval_value(Condition.safe_expr("-1 not in seen"), {"seen": frozenset(seen)}) is True
+    # A list, tuple or str on the right is scanned, so it is still checked
+    with pytest.raises(ValueError, match="more than 1000000 elements"):
+        Condition.safe_expr("'a' in big").run(State({"big": ["a"] * 2_000_000}))
+    with pytest.raises(ValueError, match="more than 1000000 elements"):
+        Condition.safe_expr("'needle' in text").run(State({"text": "x" * 1_500_000}))
+
+
 def test_safe_expr_unsupported_operand_types_rejected():
     import array
     import collections

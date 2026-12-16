@@ -450,6 +450,7 @@ _SAFE_EXPR_MAX_NODES = 500  # total AST nodes in one expression
 _SAFE_EXPR_MAX_INT_BITS = 4096  # width of any int produced by arithmetic (or written as a literal)
 _SAFE_EXPR_MAX_SEQ_REPEAT = 10_000  # n in ``sequence * n``
 _SAFE_EXPR_MAX_SEQ_LEN = 1_000_000  # logical size of a sequence built by *, + or a display
+_SAFE_EXPR_MAX_WORK = 10_000_000  # logical elements built or walked in one run(), summed
 
 # Operand types accepted by ``+``, ``-``, ``*``, ``%`` and ``**`` (the operators
 # whose result can grow). Integers are anything with ``__index__``, coerced to
@@ -472,6 +473,7 @@ _SAFE_EXPR_CHECKED_BINOP_SYMBOLS = {
 _SAFE_EXPR_FLAT_TYPES = (str, bytes, bytearray)
 _SAFE_EXPR_NESTED_TYPES = (list, tuple, set, frozenset, dict)
 _SAFE_EXPR_CONTAINER_TYPES = _SAFE_EXPR_FLAT_TYPES + _SAFE_EXPR_NESTED_TYPES
+_SAFE_EXPR_HASHED_TYPES = (set, frozenset, dict)
 
 
 class _SafeExprValidator(ast.NodeVisitor):
@@ -609,6 +611,11 @@ def _coerce_arith_operand(value: typing.Any, symbol: str) -> typing.Any:
     raise ValueError(f"safe_expr: unsupported operand type {type(value).__name__} for {symbol}")
 
 
+def _int_print_width(value: int) -> int:
+    # str() prints an int as about bit_length / 3.32 digits; small ints count 0, as before
+    return value.bit_length() // 3
+
+
 def _estimate_logical_size(obj: typing.Any) -> int:
     """Logical size of a container the interpreter did not build (a state value,
     a slice, a ``str()`` result): one per element at every level, plus the
@@ -623,6 +630,13 @@ def _estimate_logical_size(obj: typing.Any) -> int:
     stack = [obj]
     while stack:
         cur = stack.pop()
+        if isinstance(cur, int):
+            total += _int_print_width(cur)
+            if total > _SAFE_EXPR_MAX_SEQ_LEN:
+                raise ValueError(
+                    f"safe_expr: value has more than {_SAFE_EXPR_MAX_SEQ_LEN} elements"
+                )
+            continue
         if not isinstance(cur, _SAFE_EXPR_CONTAINER_TYPES):
             continue
         total += len(cur)
@@ -631,8 +645,17 @@ def _estimate_logical_size(obj: typing.Any) -> int:
         if isinstance(cur, _SAFE_EXPR_FLAT_TYPES):
             continue  # characters are leaves
         children = itertools.chain(cur.keys(), cur.values()) if isinstance(cur, dict) else cur
-        stack.extend(c for c in children if isinstance(c, _SAFE_EXPR_CONTAINER_TYPES))
+        stack.extend(c for c in children if isinstance(c, (int, *_SAFE_EXPR_CONTAINER_TYPES)))
     return total
+
+
+_SAFE_EXPR_MAX_INT_STR_CHARS = _SAFE_EXPR_MAX_INT_BITS + 64  # sign, prefix, underscores
+
+
+def _check_int_width(value: typing.Any) -> typing.Any:
+    if isinstance(value, int) and value.bit_length() > _SAFE_EXPR_MAX_INT_BITS:
+        raise ValueError(f"safe_expr: integer result wider than {_SAFE_EXPR_MAX_INT_BITS} bits")
+    return value
 
 
 class _SafeExprInterpreter:
@@ -657,6 +680,16 @@ class _SafeExprInterpreter:
         # id(obj) -> (obj, logical_size). The object is held next to its size so
         # its id cannot be recycled by a different object while the entry exists.
         self._sizes: typing.Dict[int, typing.Tuple[typing.Any, int]] = {}
+        self._work = 0
+
+    def _charge(self, size: int) -> None:
+        # Per-value caps bound one step; this bounds the whole expression, so
+        # repeating an expensive step up to the node cap cannot multiply the cost
+        self._work += size
+        if self._work > _SAFE_EXPR_MAX_WORK:
+            raise ValueError(
+                f"safe_expr: expression does more than {_SAFE_EXPR_MAX_WORK} units of work"
+            )
 
     # -- logical size bookkeeping --------------------------------------------
 
@@ -670,6 +703,8 @@ class _SafeExprInterpreter:
         """
         if isinstance(obj, _SAFE_EXPR_FLAT_TYPES):
             return len(obj)
+        if isinstance(obj, int):
+            return _int_print_width(obj)
         if not isinstance(obj, _SAFE_EXPR_NESTED_TYPES):
             return 0
         entry = self._sizes.get(id(obj))
@@ -681,6 +716,7 @@ class _SafeExprInterpreter:
 
     def _register(self, obj: typing.Any, size: int) -> typing.Any:
         """Records the logical size of a container this interpreter just built."""
+        self._charge(max(size, 0))
         if isinstance(obj, _SAFE_EXPR_NESTED_TYPES):
             self._sizes[id(obj)] = (obj, max(size, 0))
         return obj
@@ -697,7 +733,12 @@ class _SafeExprInterpreter:
         already within the cap, so this only ever trips on values from state.
         """
         for value in values:
-            self._check_size(self._logical_size(value))
+            size = self._logical_size(value)
+            if size > _SAFE_EXPR_MAX_SEQ_LEN:
+                raise ValueError(
+                    f"safe_expr: value has more than {_SAFE_EXPR_MAX_SEQ_LEN} elements"
+                )
+            self._charge(size)
 
     @staticmethod
     def _same_length_containers(left: typing.Any, right: typing.Any) -> bool:
@@ -757,6 +798,9 @@ class _SafeExprInterpreter:
             if isinstance(op, (ast.Eq, ast.NotEq)):
                 if self._same_length_containers(left, right):
                     self._check_walkable(left, right)
+            elif isinstance(op, (ast.In, ast.NotIn)) and isinstance(right, _SAFE_EXPR_HASHED_TYPES):
+                # A hashed lookup reads only the key, not the container
+                self._check_walkable(left)
             elif not isinstance(op, (ast.Is, ast.IsNot)):
                 self._check_walkable(left, right)
             if isinstance(op, ast.Eq):
@@ -807,9 +851,9 @@ class _SafeExprInterpreter:
         if isinstance(node.op, ast.Not):
             return not operand
         if isinstance(node.op, ast.USub):
-            return -operand
+            return _check_int_width(-operand)
         if isinstance(node.op, ast.UAdd):
-            return +operand
+            return _check_int_width(+operand)
         raise ValueError(  # pragma: no cover
             f"safe_expr: unsupported unary op {type(node.op).__name__}"
         )
@@ -945,7 +989,19 @@ class _SafeExprInterpreter:
             # Every other builtin walks its argument (str, sum, min, max, all, any,
             # int, float); len and bool read only the top level.
             self._check_walkable(*args)
-        return func(*args)
+        if name == "int" and args and isinstance(args[0], (str, bytes, bytearray)):
+            # No base writes a 4096-bit int in more than 4096 digits, so a longer
+            # string is rejected before converting it (the result is checked below)
+            if len(args[0]) > _SAFE_EXPR_MAX_INT_STR_CHARS:
+                raise ValueError("safe_expr: int() argument too long")
+        if name == "sum" and len(args) > 1 and isinstance(args[1], _SAFE_EXPR_ARITH_SEQUENCE_TYPES):
+            # sum(seqs, []) copies the running result on every step, so its cost is
+            # the sum of the prefix lengths, not the size of the result
+            running = len(args[1])
+            for item in args[0]:
+                running += len(item) if isinstance(item, _SAFE_EXPR_CONTAINER_TYPES) else 1
+                self._charge(running)
+        return _check_int_width(func(*args))
 
 
 def _check_safe_expr_size(tree: ast.AST) -> None:
@@ -1163,10 +1219,25 @@ class Condition(Function):
         nesting repeats does not get around the cap. The same cap applies to any
         container about to be walked by ``==`` / ``!=`` (when the lengths match),
         ``<``, ``<=``, ``>``, ``>=``, ``in``, ``not in`` or a builtin other than
-        ``len`` / ``bool``, including containers read from state. ``%`` is not
-        applied to strings (no printf-style formatting). No arithmetic step (and
-        no integer literal) may produce an ``int`` wider than 4096 bits. Bounds
-        that depend only on numeric and string literals are checked at
+        ``len`` / ``bool``, including containers read from state. ``in`` and
+        ``not in`` with a ``dict``, ``set`` or ``frozenset`` on the right only
+        hash the left operand, so only the left operand is checked. ``%`` is not
+        applied to strings (no printf-style formatting). No arithmetic step,
+        unary operator, builtin call or integer literal may produce an ``int``
+        wider than 4096 bits, and ``int()`` rejects a string longer than 4,160
+        characters before converting it. In the logical size, an ``int`` counts
+        as the number of digits ``str()`` would print for it, about a third of
+        its bit width, so small ints count 0 and a list of wide ints is bounded
+        by its printed size.
+
+        The bounds above are per value. The expression as a whole is bounded
+        too: every container built or walked during one ``run()`` is charged its
+        logical size, and the total may not exceed 10,000,000. ``sum()`` with a
+        sequence start is charged its real cost, which grows quadratically
+        because each step copies the running result. Containers built during a
+        ``run()`` are kept until it returns, so this total also bounds memory.
+
+        Bounds that depend only on numeric and string literals are checked at
         ``safe_expr()`` call time; the rest raise ``ValueError`` from ``run()``.
 
         :param expr: Expression to evaluate
