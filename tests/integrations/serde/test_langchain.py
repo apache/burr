@@ -48,23 +48,16 @@ def test_serde_of_lc_message():
     message = lc_messages.HumanMessage(content="test content")
     og = state.State({"message": message})
     serialized = og.serialize()
-    assert serialized == {
-        "message": {
-            serde.KEY: "lc_message",
-            "data": {
-                "additional_kwargs": {},
-                "content": "test content",
-                "id": None,
-                "name": None,
-                "response_metadata": {},
-                "type": "human",
-            },
-            "type": "human",
-        }
-    }
+    # Only assert on what Burr controls. langchain-core decides the rest of the payload and has
+    # added fields over time (e.g. a generated "id" in 1.x, "example" in 0.x).
+    assert serialized["message"][serde.KEY] == "lc_message"
+    assert serialized["message"]["type"] == "human"
+    assert serialized["message"]["data"]["content"] == "test content"
+    assert serialized["message"]["data"]["type"] == "human"
     ng = state.State.deserialize(serialized)
     assert isinstance(ng["message"], lc_messages.HumanMessage)
     assert ng["message"].content == "test content"
+    assert ng["message"].id == message.id
     assert serde.KEY not in ng
 
 
