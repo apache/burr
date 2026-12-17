@@ -30,8 +30,12 @@ deleted = incremented.wipe(delete=["status"])  # remove "status" from the state
 
 
 # docs:start:read-state
-message_state = incremented.subset("messages", "status")  # new state with only these keys
-all_values = incremented.get_all()  # dictionary with every key/value of the state
+from burr.core import State
+
+current = State({"count": 2, "messages": ["hello", "goodbye"], "status": "ready"})
+
+message_state = current.subset("messages", "status")  # new state with only these keys
+all_values = current.get_all()  # dictionary with every key/value of the state
 # docs:end:read-state
 
 
@@ -51,4 +55,8 @@ assert message_state.get_all() == {
     "messages": ["hello", "goodbye"],
     "status": "ready",
 }
-assert all_values == incremented.get_all()
+assert all_values == {
+    "count": 2,
+    "messages": ["hello", "goodbye"],
+    "status": "ready",
+}
