@@ -3409,11 +3409,11 @@ async def test_astep_processes_inputs_before_pre_run_step_hook():
         def pre_run_step(self, *, inputs, **kwargs):
             self.captured_inputs.append(inputs)
 
-    @action(reads=[], writes=['val'])
+    @action(reads=[], writes=["val"])
     def sync_noop(state: State) -> State:
         return state.update(val=1)
 
-    @action(reads=[], writes=['val'])
+    @action(reads=[], writes=["val"])
     async def async_noop(state: State) -> State:
         return state.update(val=2)
 
@@ -3422,11 +3422,11 @@ async def test_astep_processes_inputs_before_pre_run_step_hook():
     app_sync = (
         ApplicationBuilder()
         .with_actions(sync_noop)
-        .with_entrypoint('sync_noop')
+        .with_entrypoint("sync_noop")
         .with_hooks(sync_hook)
         .build()
     )
-    await app_sync.astep(inputs={'unused': 123})
+    await app_sync.astep(inputs={"unused": 123})
     assert sync_hook.captured_inputs == [{}]
 
     # 2. Test async action executed via astep()
@@ -3434,11 +3434,11 @@ async def test_astep_processes_inputs_before_pre_run_step_hook():
     app_async = (
         ApplicationBuilder()
         .with_actions(async_noop)
-        .with_entrypoint('async_noop')
+        .with_entrypoint("async_noop")
         .with_hooks(async_hook)
         .build()
     )
-    await app_async.astep(inputs={'unused': 123})
+    await app_async.astep(inputs={"unused": 123})
     assert async_hook.captured_inputs == [{}]
 
 
@@ -3450,11 +3450,11 @@ async def test_astep_validates_inputs_before_pre_run_step_hook():
         def pre_run_step(self, *, inputs, **kwargs):
             self.call_count += 1
 
-    @action(reads=[], writes=['val'])
+    @action(reads=[], writes=["val"])
     def sync_requires_param(state: State, required_param: int) -> State:
         return state.update(val=required_param)
 
-    @action(reads=[], writes=['val'])
+    @action(reads=[], writes=["val"])
     async def async_requires_param(state: State, required_param: int) -> State:
         return state.update(val=required_param)
 
@@ -3463,7 +3463,7 @@ async def test_astep_validates_inputs_before_pre_run_step_hook():
     app_sync = (
         ApplicationBuilder()
         .with_actions(sync_requires_param)
-        .with_entrypoint('sync_requires_param')
+        .with_entrypoint("sync_requires_param")
         .with_hooks(hook_sync)
         .build()
     )
@@ -3476,7 +3476,7 @@ async def test_astep_validates_inputs_before_pre_run_step_hook():
     app_async = (
         ApplicationBuilder()
         .with_actions(async_requires_param)
-        .with_entrypoint('async_requires_param')
+        .with_entrypoint("async_requires_param")
         .with_hooks(hook_async)
         .build()
     )
@@ -3485,9 +3485,7 @@ async def test_astep_validates_inputs_before_pre_run_step_hook():
     assert hook_async.call_count == 0
 
 
-@pytest.mark.parametrize(
-    'execute', ['step', 'astep_with_sync_action', 'astep_with_async_action']
-)
+@pytest.mark.parametrize("execute", ["step", "astep_with_sync_action", "astep_with_async_action"])
 async def test_step_and_astep_share_one_processed_inputs_dict(execute: str):
     """The pre_run_step hook and the action must receive the same processed inputs.
 
@@ -3505,25 +3503,25 @@ async def test_step_and_astep_share_one_processed_inputs_dict(execute: str):
         created_contexts.append(context)
         return context
 
-    @action(reads=[], writes=['val'])
+    @action(reads=[], writes=["val"])
     def sync_with_context(state: State, __context) -> State:
         action_contexts.append(__context)
         return state.update(val=1)
 
-    @action(reads=[], writes=['val'])
+    @action(reads=[], writes=["val"])
     async def async_with_context(state: State, __context) -> State:
         action_contexts.append(__context)
         return state.update(val=2)
 
     class ContextCaptureHook(PreRunStepHook):
         def pre_run_step(self, *, inputs, **kwargs):
-            hook_contexts.append(inputs['__context'])
+            hook_contexts.append(inputs["__context"])
 
-    if execute == 'astep_with_async_action':
-        entrypoint = 'async_with_context'
+    if execute == "astep_with_async_action":
+        entrypoint = "async_with_context"
         target_action = async_with_context
     else:
-        entrypoint = 'sync_with_context'
+        entrypoint = "sync_with_context"
         target_action = sync_with_context
 
     app = (
@@ -3535,16 +3533,16 @@ async def test_step_and_astep_share_one_processed_inputs_dict(execute: str):
     )
     # Swap in a factory that returns a fresh object on every call, so a second run of
     # _process_inputs is visible both as a call count and as a distinct instance.
-    app._dependency_factory['__context'] = counting_context_factory
+    app._dependency_factory["__context"] = counting_context_factory
 
-    if execute == 'step':
+    if execute == "step":
         assert app.step() is not None
     else:
         await app.astep()
 
-    assert len(created_contexts) == 1, (
-        f'__context factory ran {len(created_contexts)} times, expected once'
-    )
+    assert (
+        len(created_contexts) == 1
+    ), f"__context factory ran {len(created_contexts)} times, expected once"
     assert hook_contexts == created_contexts
     assert action_contexts == created_contexts
     assert hook_contexts[0] is action_contexts[0]
