@@ -47,6 +47,8 @@ class LiteralInclude:
         return (self.rst_file.parent / self.target).resolve()
 
 
+# Minimal parser for the RST literalinclude subset used by the docs: a
+# single-line directive followed by indented ":option: value" lines.
 def _iter_literal_includes(rst_file: Path) -> Iterator[LiteralInclude]:
     lines = rst_file.read_text(encoding="utf-8").splitlines()
     index = 0
@@ -92,8 +94,24 @@ def _discover_literal_includes() -> List[LiteralInclude]:
 
 
 RECIPES = _discover_recipes()
-LITERAL_INCLUDES = _discover_literal_includes()
-RECIPE_INCLUDES = [include for include in LITERAL_INCLUDES if _references_recipes(include)]
+RECIPE_INCLUDES = [
+    include for include in _discover_literal_includes() if _references_recipes(include)
+]
+EXPECTED_RECIPE_INCLUDES = {
+    (
+        "concepts/state.rst",
+        "recipes/state.py",
+        "# docs:start:manipulate-state",
+        "# docs:end:manipulate-state",
+    ),
+    (
+        "concepts/state.rst",
+        "recipes/state.py",
+        "# docs:start:read-state",
+        "# docs:end:read-state",
+    ),
+}
+SUBPROCESS_TIMEOUT_SECONDS = 60
 
 
 def _include_id(include: LiteralInclude) -> str:
@@ -113,6 +131,16 @@ def _run_script(script: Path, cwd: Path) -> subprocess.CompletedProcess:
         text=True,
         capture_output=True,
         check=False,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
+    )
+
+
+def _include_signature(include: LiteralInclude) -> tuple:
+    return (
+        include.rst_file.relative_to(DOCS_DIR).as_posix(),
+        include.resolved_target.relative_to(DOCS_DIR.resolve()).as_posix(),
+        include.options.get("start-after"),
+        include.options.get("end-before"),
     )
 
 
@@ -149,13 +177,20 @@ def test_docs_include_recipe_blocks() -> None:
     )
 
 
+def test_expected_recipe_blocks_are_documented() -> None:
+    signatures = [_include_signature(include) for include in RECIPE_INCLUDES]
+    for expected in sorted(EXPECTED_RECIPE_INCLUDES):
+        matches = signatures.count(expected)
+        assert matches == 1, f"expected literalinclude {expected} exactly once, found {matches}"
+
+
 @pytest.mark.parametrize("recipe", RECIPES, ids=lambda path: path.stem)
 def test_recipe_runs_in_isolation(recipe: Path, tmp_path: Path) -> None:
     result = _run_script(recipe, tmp_path)
     assert result.returncode == 0, f"{recipe} failed:\n{result.stdout}{result.stderr}"
 
 
-@pytest.mark.parametrize("include", LITERAL_INCLUDES, ids=_include_id)
+@pytest.mark.parametrize("include", RECIPE_INCLUDES, ids=_include_id)
 def test_literalinclude_target_exists(include: LiteralInclude) -> None:
     target = include.resolved_target
     assert target.is_file(), (
