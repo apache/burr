@@ -82,6 +82,14 @@ from burr.tracking.common.models import (
     InitializeStreamModel,
     PointerModel,
 )
+from burr.tracking.common.partition_paths import (
+    ResolutionStatus,
+    application_directory,
+    join_path,
+    partition_matches,
+    read_metadata,
+    resolve_app_directory,
+)
 from burr.visibility import ActionSpan
 
 logger = logging.getLogger(__name__)
@@ -106,6 +114,35 @@ INPUT_FILTERLIST = {"__tracer"}
 
 def _filter_inputs(d: dict) -> dict:
     return {k: v for k, v in d.items() if k not in INPUT_FILTERLIST}
+
+
+def _resolve_existing_app_dir(
+    app_root: str,
+    partition_key: Optional[str],
+    *,
+    log_filename: str,
+    metadata_filename: str,
+    context: str,
+) -> Optional[str]:
+    """Resolve an existing application directory for a partition, or None if absent.
+
+    Legacy data at ``app_root`` is only accepted when its metadata confirms the requested
+    partition. Missing or mismatched metadata is an explicit error rather than a guess.
+    """
+    resolution = resolve_app_directory(
+        app_root, partition_key, log_filename=log_filename, metadata_filename=metadata_filename
+    )
+    if resolution.status is ResolutionStatus.FOUND:
+        return resolution.directory
+    if resolution.status is ResolutionStatus.NOT_FOUND:
+        return None
+    # All non-OK statuses mean data exists but cannot be safely attributed to the
+    # requested identity. Map them to the client's existing ValueError contract.
+    raise ValueError(
+        f"Cannot resolve local tracking data for {context}: {resolution.detail}. "
+        "Refusing to load it without a partition_key that confirms ownership; "
+        "data with ambiguous or conflicting partition ownership is never guessed."
+    )
 
 
 def _allowed_project_name(project_name: str, on_windows: bool) -> bool:
@@ -224,6 +261,7 @@ class LocalTrackingClient(
                 # We do it once for the fork_parent (if it exists), and once for the spawn_parent (if it exists)
                 (
                     fork_parent_pointer_model.app_id,
+                    fork_parent_pointer_model.partition_key,
                     ChildApplicationModel(
                         child=PointerModel(
                             app_id=app_id,
@@ -242,6 +280,7 @@ class LocalTrackingClient(
             parent_relationships.append(
                 (
                     spawn_parent_pointer_model.app_id,
+                    spawn_parent_pointer_model.partition_key,
                     ChildApplicationModel(
                         child=PointerModel(
                             app_id=app_id,
@@ -254,13 +293,27 @@ class LocalTrackingClient(
                     ),
                 )
             )
-        for parent_id, child_of in parent_relationships:
-            parent_path = os.path.join(self.storage_dir, parent_id)
+        for parent_id, parent_partition_key, child_of in parent_relationships:
+            parent_root = join_path(self.storage_dir, parent_id)
+            # Resolve the parent with the same policy the backend uses to read children.
+            # A parent written by an older version lives at the legacy root; writing the
+            # child pointer to a nested directory would make it invisible to the UI
+            # (review thread r4718554574).
+            parent_resolution = resolve_app_directory(
+                parent_root,
+                parent_partition_key,
+                log_filename=self.LOG_FILENAME,
+                metadata_filename=self.METADATA_FILENAME,
+            )
+            if parent_resolution.status is ResolutionStatus.FOUND and parent_resolution.directory:
+                parent_path = parent_resolution.directory
+            else:
+                parent_path = application_directory(parent_root, parent_partition_key)
             if not os.path.exists(parent_path):
                 # This currently makes the parent directory so that it does not fail
                 # If the parent directory exists we'll just use that
                 os.makedirs(parent_path)
-            parent_children_list_path = os.path.join(
+            parent_children_list_path = join_path(
                 parent_path, LocalTrackingClient.CHILDREN_FILENAME
             )
             # Order should not matter here
@@ -285,7 +338,7 @@ class LocalTrackingClient(
 
     @classmethod
     def get_storage_path(cls, project, storage_dir) -> str:
-        return str(os.path.join(os.path.expanduser(storage_dir), project))
+        return str(join_path(os.path.expanduser(storage_dir), project))
 
     @classmethod
     def app_log_exists(
@@ -293,21 +346,29 @@ class LocalTrackingClient(
         project: str,
         app_id: str,
         storage_dir: str = DEFAULT_STORAGE_DIR,
+        partition_key: Optional[str] = None,
     ) -> bool:
         """Function to check if state exists for a given project and app_id.
 
         :param project: the name of the project
         :param app_id: the application instance id
         :param storage_dir: the storage directory.
+        :param partition_key: partition to inspect; None selects legacy/no-partition data.
         :return: True if state exists, False otherwise.
         """
-        path = os.path.join(cls.get_storage_path(project, storage_dir), app_id, cls.LOG_FILENAME)
-        if not os.path.exists(path):
+        app_root = join_path(cls.get_storage_path(project, storage_dir), app_id)
+        directory = _resolve_existing_app_dir(
+            app_root,
+            partition_key,
+            log_filename=cls.LOG_FILENAME,
+            metadata_filename=cls.METADATA_FILENAME,
+            context=f"{project}/{app_id}",
+        )
+        if directory is None:
             return False
-        lines = open(path, "r", errors="replace", encoding="utf-8").readlines()
-        if len(lines) == 0:
-            return False
-        return True
+        path = join_path(directory, cls.LOG_FILENAME)
+        with open(path, "r", errors="replace", encoding="utf-8") as f:
+            return bool(f.readlines())
 
     @classmethod
     def load_state(
@@ -316,6 +377,7 @@ class LocalTrackingClient(
         app_id: str,
         sequence_id: int = -1,
         storage_dir: str = DEFAULT_STORAGE_DIR,
+        partition_key: Optional[str] = None,
     ) -> tuple[dict, str]:
         """This is deprecated and will be removed when we migrate over demos. Do not use! Instead use
         the persistence API :py:class:`initialize_from <burr.core.application.ApplicationBuilder.initialize_from>`
@@ -332,11 +394,22 @@ class LocalTrackingClient(
         :param app_id: the application instance id
         :param sequence_id: the sequence number of the state to load. Defaults to last index (i.e. -1).
         :param storage_dir: the storage directory.
+        :param partition_key: partition to load; None selects legacy/no-partition data.
         :return: the state as a dictionary, and the entry point as a string.
         """
         if sequence_id is None:
             sequence_id = -1  # get the last one
-        path = os.path.join(cls.get_storage_path(project, storage_dir), app_id, cls.LOG_FILENAME)
+        app_root = join_path(cls.get_storage_path(project, storage_dir), app_id)
+        directory = _resolve_existing_app_dir(
+            app_root,
+            partition_key,
+            log_filename=cls.LOG_FILENAME,
+            metadata_filename=cls.METADATA_FILENAME,
+            context=f"{project}/{app_id}",
+        )
+        if directory is None:
+            raise ValueError(f"No logs found for {project}/{app_id} under {storage_dir}")
+        path = join_path(directory, cls.LOG_FILENAME)
         if not os.path.exists(path):
             raise ValueError(f"No logs found for {project}/{app_id} under {storage_dir}")
         with open(path, "r", errors="replace", encoding="utf-8") as f:
@@ -370,14 +443,34 @@ class LocalTrackingClient(
         prior_state["__SEQUENCE_ID"] = line_seq  # add the sequence id back
         return prior_state, entry_point
 
-    def _ensure_dir_structure(self, app_id: str):
+    def _ensure_dir_structure(self, app_id: str, partition_key: Optional[str] = None) -> str:
         if not os.path.exists(self.storage_dir):
             logger.info(f"Creating storage directory: {self.storage_dir}")
             os.makedirs(self.storage_dir)
-        application_path = os.path.join(self.storage_dir, app_id)
+        app_root = join_path(self.storage_dir, app_id)
+        if not os.path.exists(app_root):
+            logger.info(f"Creating application directory: {app_root}")
+            os.makedirs(app_root)
+        # Write-side resolution shares the reader's policy for the upgrade-resume case:
+        # a legacy root that confirms this partition stays canonical, so a resumed run
+        # keeps appending to its original log (fixes the resume history split).
+        # For every other case -- including a legacy root that belongs to a *different*
+        # partition -- a new run is created in its own nested directory. That preserves
+        # partition isolation (I1) and lets a fresh partition reuse an app_id already
+        # present in the legacy layout; the strict cross-partition *load* policy is left
+        # to _resolve_existing_app_dir / resolve_app_directory.
+        legacy_log = join_path(app_root, self.LOG_FILENAME)
+        application_path = None
+        if os.path.exists(legacy_log):
+            legacy_metadata = read_metadata(join_path(app_root, self.METADATA_FILENAME))
+            if partition_matches(legacy_metadata, partition_key):
+                application_path = app_root
+        if application_path is None:
+            application_path = application_directory(app_root, partition_key)
         if not os.path.exists(application_path):
-            logger.info(f"Creating application directory: {application_path}")
+            logger.info(f"Creating partition directory: {application_path}")
             os.makedirs(application_path)
+        return application_path
 
     def __setstate__(self, state):
         self.__dict__.update(state)
@@ -402,15 +495,15 @@ class LocalTrackingClient(
         spawning_parent_pointer: Optional[burr_types.ParentPointer],
         **future_kwargs: Any,
     ):
-        self._ensure_dir_structure(app_id)
+        application_path = self._ensure_dir_structure(app_id, partition_key)
         self.f = open(
-            os.path.join(self.storage_dir, app_id, self.LOG_FILENAME),
+            join_path(application_path, self.LOG_FILENAME),
             "a",
             encoding="utf-8",
             errors="replace",
         )
 
-        graph_path = os.path.join(self.storage_dir, app_id, self.GRAPH_FILENAME)
+        graph_path = join_path(application_path, self.GRAPH_FILENAME)
         if os.path.exists(graph_path):
             logger.info(f"Graph already exists at {graph_path}. Not overwriting.")
             return
@@ -420,7 +513,7 @@ class LocalTrackingClient(
         with open(graph_path, "w", encoding="utf-8", errors="replace") as f:
             json.dump(graph, f)
 
-        metadata_path = os.path.join(self.storage_dir, app_id, self.METADATA_FILENAME)
+        metadata_path = join_path(application_path, self.METADATA_FILENAME)
         if os.path.exists(metadata_path):
             logger.info(f"Metadata already exists at {metadata_path}. Not overwriting.")
             return
@@ -607,19 +700,50 @@ class LocalTrackingClient(
         if self.f is not None:
             self.f.close()
 
-    def list_app_ids(self, partition_key: str, **kwargs) -> list[str]:
-        # TODO:
-        return []
+    def list_app_ids(self, partition_key: Optional[str], **kwargs) -> list[str]:
+        app_ids = []
+        if not os.path.isdir(self.storage_dir):
+            return app_ids
+        for app_id in sorted(os.listdir(self.storage_dir)):
+            app_root = join_path(self.storage_dir, app_id)
+            if not os.path.isdir(app_root):
+                continue
+            try:
+                directory = _resolve_existing_app_dir(
+                    app_root,
+                    partition_key,
+                    log_filename=self.LOG_FILENAME,
+                    metadata_filename=self.METADATA_FILENAME,
+                    context=f"{self.project_id}/{app_id}",
+                )
+            except ValueError:
+                # Ambiguous legacy data is reported by load(); it is not an app id to list here.
+                continue
+            if directory is not None and os.path.getsize(join_path(directory, self.LOG_FILENAME)):
+                app_ids.append(app_id)
+        return app_ids
 
     def load(
-        self, partition_key: str, app_id: Optional[str], sequence_id: Optional[int] = None, **kwargs
+        self,
+        partition_key: Optional[str],
+        app_id: Optional[str],
+        sequence_id: Optional[int] = None,
+        **kwargs,
     ) -> Optional[PersistedStateData]:
         # TODO:
         if app_id is None:
             return  # no application ID
-        path = os.path.join(self.storage_dir, app_id, self.LOG_FILENAME)
-        if not os.path.exists(path):
+        app_root = join_path(self.storage_dir, app_id)
+        directory = _resolve_existing_app_dir(
+            app_root,
+            partition_key,
+            log_filename=self.LOG_FILENAME,
+            metadata_filename=self.METADATA_FILENAME,
+            context=f"{self.project_id}/{app_id}",
+        )
+        if directory is None:
             return None
+        path = join_path(directory, self.LOG_FILENAME)
         with open(path, "r", errors="replace", encoding="utf-8") as f:
             json_lines = f.readlines()
         if len(json_lines) == 0:
