@@ -22,8 +22,13 @@ from pathlib import Path
 
 import pytest
 
-RECIPES_DIR = Path(__file__).parent / "recipes"
-REPOSITORY_ROOT = Path(__file__).parents[2]
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+RECIPES_DIR = REPOSITORY_ROOT / "docs" / "recipes"
+SUBPROCESS_TIMEOUT_SECONDS = 60
+
+
+def test_recipes_directory_contains_examples() -> None:
+    assert sorted(RECIPES_DIR.glob("*.py")), f"no executable recipes found in {RECIPES_DIR}"
 
 
 @pytest.mark.parametrize("recipe", sorted(RECIPES_DIR.glob("*.py")), ids=lambda path: path.stem)
@@ -41,6 +46,7 @@ def test_recipe_runs_in_isolation(recipe: Path, tmp_path: Path) -> None:
         text=True,
         capture_output=True,
         check=False,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
 
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 0, f"{recipe} failed:\n{result.stdout}{result.stderr}"

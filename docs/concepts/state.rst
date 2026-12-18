@@ -35,7 +35,7 @@ meaning that you can only create new states from old ones, not modify them in pl
 State manipulation is done through calling methods on the ``State`` class. Because state is immutable,
 each write returns a new ``State`` object. The most common writes are:
 
-.. literalinclude:: ../../tests/docs/recipes/state.py
+.. literalinclude:: ../recipes/state.py
    :language: python
    :start-after: # docs:start:manipulate-state
    :end-before: # docs:end:manipulate-state
@@ -52,7 +52,7 @@ each write returns a new ``State`` object. The most common writes are:
 The read operations extend from those in the `Mapping <https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping>`_
 interface, but there are a few extra:
 
-.. literalinclude:: ../../tests/docs/recipes/state.py
+.. literalinclude:: ../recipes/state.py
    :language: python
    :start-after: # docs:start:read-state
    :end-before: # docs:end:read-state

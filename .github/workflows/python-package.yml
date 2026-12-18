@@ -74,6 +74,7 @@ jobs:
       - name: Run tests
         run: |
           python -m pytest tests --ignore=tests/integrations/persisters --ignore=tests/integrations/test_bip0042_bedrock.py
+          python -m pytest --doctest-modules burr/core
 
   test-tracking-server-s3:
     runs-on: ubuntu-latest
