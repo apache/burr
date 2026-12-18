@@ -509,13 +509,15 @@ def test_verify_licenses_runs_rat_on_wheel_in_addition_to_tarball(tmp_path, monk
     assert str(wheel_path) in rat_targets
 
 
-def _sdist_fixture(tmp_path, *, with_source=True):
+def _sdist_fixture(
+    tmp_path, *, with_source=True, sdist_name="apache-burr-0.41.0-incubating-sdist.tar.gz"
+):
     """Create a valid release/rebuilt sdist pair that is byte-identical."""
     artifacts = tmp_path / "dist"
     artifacts.mkdir()
     rebuilt = tmp_path / "rebuilt"
     rebuilt.mkdir()
-    sdist = artifacts / "apache-burr-0.41.0-incubating-sdist.tar.gz"
+    sdist = artifacts / sdist_name
     _write_tar_gz(sdist, "sdist-root", {"README.md": b"release sdist"})
     rebuilt_sdist = rebuilt / "apache_burr-0.41.0.tar.gz"
     shutil.copy2(sdist, rebuilt_sdist)
@@ -545,16 +547,27 @@ def _unexpected_build(*args, **kwargs):
     raise AssertionError("rebuild must not run for ambiguous input")
 
 
+@pytest.mark.parametrize(
+    "first_name,second_name,copy_first",
+    [
+        (
+            "apache-burr-0.41.0-incubating-sdist.tar.gz",
+            "apache-burr-0.42.0-incubating-sdist.tar.gz",
+            False,
+        ),
+        ("apache_burr-0.41.0.tar.gz", "apache_burr-0.42.0.tar.gz", False),
+        ("apache-burr-0.41.0-incubating-sdist.tar.gz", "apache_burr-0.41.0.tar.gz", True),
+    ],
+)
 def test_verify_reproducible_build_rejects_multiple_release_sdists_before_build(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, first_name, second_name, copy_first
 ):
     """Regression: a second release sdist fails before the expensive rebuild."""
-    artifacts, _, rebuilt, _ = _sdist_fixture(tmp_path, with_source=True)
-    _write_tar_gz(
-        artifacts / "apache-burr-0.42.0-incubating-sdist.tar.gz",
-        "other-root",
-        {"README.md": b"corrupt"},
-    )
+    artifacts, _, rebuilt, _ = _sdist_fixture(tmp_path, with_source=True, sdist_name=first_name)
+    if copy_first:
+        shutil.copy2(artifacts / first_name, artifacts / second_name)
+    else:
+        _write_tar_gz(artifacts / second_name, "other-root", {"README.md": b"corrupt"})
 
     monkeypatch.setattr(verify, "_build_reproducible_artifacts", _unexpected_build)
     monkeypatch.setattr(verify.shutil, "which", lambda _: "/usr/bin/flit")
@@ -607,14 +620,27 @@ def test_verify_reproducible_build_rejects_multiple_source_archives(tmp_path, mo
     )
 
 
-def test_verify_reproducible_build_rejects_multiple_fallback_sdists(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "first_name,second_name,copy_first",
+    [
+        (
+            "apache-burr-0.41.0-incubating-sdist.tar.gz",
+            "apache-burr-0.42.0-incubating-sdist.tar.gz",
+            False,
+        ),
+        ("apache_burr-0.41.0.tar.gz", "apache_burr-0.42.0.tar.gz", False),
+        ("apache-burr-0.41.0-incubating-sdist.tar.gz", "apache_burr-0.41.0.tar.gz", True),
+    ],
+)
+def test_verify_reproducible_build_rejects_multiple_fallback_sdists(
+    tmp_path, monkeypatch, first_name, second_name, copy_first
+):
     """Regression: without a source archive, two sdist fallbacks are ambiguous."""
-    artifacts, _, rebuilt, _ = _sdist_fixture(tmp_path, with_source=False)
-    _write_tar_gz(
-        artifacts / "apache-burr-0.42.0-incubating-sdist.tar.gz",
-        "other-root",
-        {"README.md": b"other sdist"},
-    )
+    artifacts, _, rebuilt, _ = _sdist_fixture(tmp_path, with_source=False, sdist_name=first_name)
+    if copy_first:
+        shutil.copy2(artifacts / first_name, artifacts / second_name)
+    else:
+        _write_tar_gz(artifacts / second_name, "other-root", {"README.md": b"other sdist"})
 
     monkeypatch.setattr(verify, "_build_reproducible_artifacts", _unexpected_build)
     monkeypatch.setattr(verify.shutil, "which", lambda _: "/usr/bin/flit")
