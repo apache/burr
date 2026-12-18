@@ -84,7 +84,13 @@ redis = [
   "redis"
 ]
 
+aerospike = [
+  "aerospike>=19.0.0; python_version >= \"3.10\""
+]
+
 release = [
+  "flit",
+  "twine",
   "jinja2",
 ]
 
@@ -104,6 +110,7 @@ tests = [
   "apache-burr[psycopg2]",
   "apache-burr[pymongo]",
   "apache-burr[redis]",
+  "apache-burr[aerospike]",
   "apache-burr[opentelemetry]",
   "apache-burr[langfuse]",
   "apache-burr[haystack]",
@@ -124,6 +131,7 @@ documentation = [
   "apache-burr[psycopg2]",
   "apache-burr[pymongo]",
   "apache-burr[redis]",
+  "apache-burr[aerospike]",
   "apache-burr[ray]",
   "apache-burr[streamlit]",
   "sphinxcontrib-googleanalytics"
@@ -164,6 +172,11 @@ tracking-server = [
   "jinja2",
   "openai", # temporary for the demo, we will likely remove
   "typing-inspect",
+]
+
+mcp = [
+  "apache-burr[tracking-server]",
+  "mcp>=2,<3",
 ]
 
 pydantic = [
@@ -259,8 +272,7 @@ burr-test-case = "burr.cli.__main__:cli_test_case"
 
 [dependency-groups]
 dev = [
-  "apache-burr[cli]",
-  "flit",
+  "apache-burr[cli,release]",
 ]
 
 [tool.flit.module]
@@ -269,6 +281,7 @@ name = "burr"
 
 [tool.flit.sdist]
 include = [
+  ".rat-excludes",
   "LICENSE",
   "NOTICE",
   "DISCLAIMER",
@@ -283,7 +296,8 @@ include = [
   "examples/hello-world-counter/**",
 ]
 exclude = [
-  # burr-redirect: non-ASF PyPI redirect package, not part of the ASF source release.
+  # Redirect-package sources ship in the full source archive, but are not needed
+  # to build apache-burr and are excluded from its sdist.
   "burr-redirect/**",
   "telemetry/ui/node_modules/**",
   "telemetry/ui/build/**",
