@@ -74,6 +74,7 @@ def fire_and_forget(func):
                     )
 
             threading.Thread(target=run).start()
+            return None
         return func(self, *args, **kwargs)
 
     return wrapper
