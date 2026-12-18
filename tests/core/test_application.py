@@ -4116,6 +4116,193 @@ def test_application_post_application_create_hook():
     assert tracker.call_count == 1
 
 
+class _TagsRecorder(PostApplicationCreateHook):
+    def __init__(self):
+        self.tags = None
+
+    def post_application_create(self, *, tags: Dict[str, str], **future_kwargs: Any):
+        self.tags = tags
+
+
+def _counter_builder() -> ApplicationBuilder:
+    return (
+        ApplicationBuilder()
+        .with_actions(counter=base_counter_action)
+        .with_transitions(("counter", "counter"))
+        .with_state(count=0)
+        .with_entrypoint("counter")
+    )
+
+
+def test_application_builder_with_tags_passes_tags_to_hooks():
+    recorder = _TagsRecorder()
+    app = (
+        _counter_builder()
+        .with_tags({"env": "prod", "prompt": "v2"})
+        .with_tags({"prompt": "v3", "url": "http://localhost:8000"})
+        .with_hooks(recorder)
+        .build()
+    )
+    expected = {"env": "prod", "prompt": "v3", "url": "http://localhost:8000"}
+    assert recorder.tags == expected
+    assert app.tags == expected
+    app.tags["env"] = "dev"
+    assert app.tags == expected
+
+
+def test_untagged_application_works_with_hooks_that_predate_tags():
+    # Hooks are only required to take **future_kwargs on the base class, and some user hooks
+    # list their arguments instead. They must keep working for applications without tags.
+    class _PredatesTags(PostApplicationCreateHook):
+        def __init__(self):
+            self.called = False
+
+        def post_application_create(
+            self,
+            *,
+            app_id,
+            partition_key,
+            state,
+            application_graph,
+            parent_pointer,
+            spawning_parent_pointer,
+        ):
+            self.called = True
+
+    hook = _PredatesTags()
+    _counter_builder().with_hooks(hook).build()
+    assert hook.called
+
+
+def test_untagged_application_passes_no_tags_argument():
+    class _Recorder(PostApplicationCreateHook):
+        def post_application_create(self, **future_kwargs: Any):
+            self.kwargs = future_kwargs
+
+    hook = _Recorder()
+    _counter_builder().with_hooks(hook).build()
+    assert "tags" not in hook.kwargs
+
+
+def test_application_tags_are_not_shared_with_the_builder_or_hooks():
+    class _Mutator(PostApplicationCreateHook):
+        def post_application_create(self, *, tags: Dict[str, str], **future_kwargs: Any):
+            tags["hook"] = "changed"
+
+    builder = _counter_builder().with_tags({"env": "prod"}).with_hooks(_Mutator())
+    app = builder.build()
+    builder.tags["env"] = "dev"  # reusing the builder afterwards
+    assert app.tags == {"env": "prod"}
+
+
+def test_application_builder_without_tags_has_no_tags():
+    assert _counter_builder().build().tags == {}
+
+
+@pytest.mark.parametrize(
+    "tags, message",
+    [
+        ({"env": 1}, "must be strings"),
+        ({1: "prod"}, "must be strings"),
+        ({"": "prod"}, "must not be empty"),
+        ({"env:name": "prod"}, "contain ':'"),
+        ({"env*": "prod"}, "contain ':' or '\\*'"),
+        ({"env": "prod*"}, "must not contain '\\*'"),
+        ({"env": "*"}, "must not contain '\\*'"),
+    ],
+)
+def test_application_builder_with_tags_rejects_invalid_tags(tags, message):
+    with pytest.raises(ValueError, match=message):
+        _counter_builder().with_tags(tags)
+
+
+@pytest.mark.parametrize("tags", [None, ["env", "prod"], "env:prod"])
+def test_application_builder_with_tags_rejects_non_mappings(tags):
+    with pytest.raises(ValueError, match="dictionary"):
+        _counter_builder().with_tags(tags)
+
+
+def test_a_rejected_tag_leaves_the_builder_tags_unchanged():
+    builder = _counter_builder().with_tags({"env": "prod"})
+    with pytest.raises(ValueError):
+        builder.with_tags({"team": "search", "bad*": "x"})
+    assert builder.tags == {"env": "prod"}
+
+
+def test_each_hook_gets_its_own_copy_of_the_tags():
+    class _Mutator(PostApplicationCreateHook):
+        def post_application_create(self, *, tags: Dict[str, str], **future_kwargs: Any):
+            tags["env"] = "changed"
+
+    recorder = _TagsRecorder()
+    _counter_builder().with_tags({"env": "prod"}).with_hooks(_Mutator(), recorder).build()
+    assert recorder.tags == {"env": "prod"}
+
+
+async def test_lifecycle_adapter_set_copies_listed_arguments_per_hook():
+    seen = []
+
+    class _SyncMutator(PreRunStepHook):
+        def pre_run_step(self, *, tags: Dict[str, str], **future_kwargs: Any):
+            seen.append(dict(tags))
+            tags["changed"] = "sync"
+
+    class _AsyncMutator(PreRunStepHookAsync):
+        async def pre_run_step(self, *, tags: Dict[str, str], **future_kwargs: Any):
+            seen.append(dict(tags))
+            tags["changed"] = "async"
+
+    original = {"env": "prod"}
+    adapters = LifecycleAdapterSet(_SyncMutator(), _AsyncMutator(), _SyncMutator())
+    await adapters.call_all_lifecycle_hooks_sync_and_async(
+        "pre_run_step", copy_per_hook=("tags",), tags=original
+    )
+    assert seen == [{"env": "prod"}] * 3
+    assert original == {"env": "prod"}
+
+
+def test_lifecycle_adapter_set_passes_arguments_through_without_copy_per_hook():
+    received = []
+
+    class _Recorder(PreRunStepHook):
+        def pre_run_step(self, *, tags: Dict[str, str], **future_kwargs: Any):
+            received.append(tags)
+
+    original = {"env": "prod"}
+    LifecycleAdapterSet(_Recorder()).call_all_lifecycle_hooks_sync("pre_run_step", tags=original)
+    assert received[0] is original
+
+
+def test_application_builder_with_tags_accepts_tags_at_the_limits():
+    from burr.core.application import MAX_TAG_NAME_LENGTH, MAX_TAG_VALUE_LENGTH, MAX_TAGS
+
+    tags = {f"{i:0{MAX_TAG_NAME_LENGTH}d}": "v" * MAX_TAG_VALUE_LENGTH for i in range(MAX_TAGS)}
+    assert _counter_builder().with_tags(tags).build().tags == tags
+
+
+@pytest.mark.parametrize(
+    "tags, message",
+    [
+        ({"n" * 129: "v"}, "at most 128 characters"),
+        ({"env": "v" * 513}, "at most 512 characters"),
+        ({f"k{i}": "v" for i in range(65)}, "at most 64 tags"),
+    ],
+)
+def test_application_builder_with_tags_rejects_tags_over_the_limits(tags, message):
+    with pytest.raises(ValueError, match=message):
+        _counter_builder().with_tags(tags)
+
+
+def test_application_builder_with_tags_limits_the_merged_count():
+    builder = _counter_builder().with_tags({f"a{i}": "v" for i in range(40)})
+    with pytest.raises(ValueError, match="at most 64 tags"):
+        builder.with_tags({f"b{i}": "v" for i in range(40)})
+    # A rejected call leaves the tags as they were, and replacing values doesn't add to the count
+    assert len(builder.tags) == 40
+    builder.with_tags({f"a{i}": "w" for i in range(40)})
+    assert set(builder.tags.values()) == {"w"}
+
+
 async def test_application_gives_graph():
     counter_action = base_counter_action.with_name("counter")
     result_action = Result("count").with_name("result")
@@ -5136,3 +5323,90 @@ def test_initialize_from_applies_override_state_values():
     app = builder.build()
 
     assert app.state["x"] == 100
+
+
+class _TagsSeenByHooks(PreRunStepHook, PreApplicationExecuteCallHook):
+    def __init__(self):
+        self.calls = []
+
+    def pre_run_step(self, **kwargs: Any):
+        self.calls.append(("pre_run_step", kwargs.get("tags", "<none>")))
+
+    def pre_run_execute_call(self, **kwargs: Any):
+        self.calls.append(("pre_run_execute_call", kwargs.get("tags", "<none>")))
+
+
+class _TagsSeenByAsyncHooks(PreRunStepHookAsync, PreApplicationExecuteCallHookAsync):
+    def __init__(self):
+        self.calls = []
+
+    async def pre_run_step(self, **kwargs: Any):
+        self.calls.append(("pre_run_step", kwargs.get("tags", "<none>")))
+
+    async def pre_run_execute_call(self, **kwargs: Any):
+        self.calls.append(("pre_run_execute_call", kwargs.get("tags", "<none>")))
+
+
+@streaming_action(reads=[], writes=["count"])
+def _stream_counter(state: State) -> Generator[Tuple[dict, Optional[State]], None, None]:
+    yield {"count": 1}, None
+    yield {"count": 1}, state.update(count=1)
+
+
+@streaming_action(reads=[], writes=["count"])
+async def _astream_counter(state: State) -> AsyncGenerator[Tuple[dict, Optional[State]], None]:
+    yield {"count": 1}, None
+    yield {"count": 1}, state.update(count=1)
+
+
+def _stream_builder(stream_action) -> ApplicationBuilder:
+    return (
+        ApplicationBuilder()
+        .with_actions(stream=stream_action)
+        .with_transitions()
+        .with_state(count=0)
+        .with_entrypoint("stream")
+    )
+
+
+@pytest.mark.parametrize("tags, expected", [({"env": "prod"}, {"env": "prod"}), ({}, "<none>")])
+def test_run_and_step_hooks_get_the_tags_when_there_are_some(tags, expected):
+    hook = _TagsSeenByHooks()
+    _counter_builder().with_tags(tags).with_hooks(hook).build().step()
+    assert hook.calls == [("pre_run_execute_call", expected), ("pre_run_step", expected)]
+
+
+@pytest.mark.parametrize("tags, expected", [({"env": "prod"}, {"env": "prod"}), ({}, "<none>")])
+async def test_async_run_and_step_hooks_get_the_tags_when_there_are_some(tags, expected):
+    hook = _TagsSeenByAsyncHooks()
+    await _counter_builder().with_tags(tags).with_hooks(hook).build().astep()
+    assert hook.calls == [("pre_run_execute_call", expected), ("pre_run_step", expected)]
+
+
+def test_streaming_step_hooks_get_the_tags():
+    hook = _TagsSeenByHooks()
+    app = _stream_builder(_stream_counter).with_tags({"env": "prod"}).with_hooks(hook).build()
+    _, container = app.stream_result(halt_after=["stream"])
+    for _ in container:
+        pass
+    assert ("pre_run_step", {"env": "prod"}) in hook.calls
+
+
+async def test_async_streaming_step_hooks_get_the_tags():
+    hook = _TagsSeenByAsyncHooks()
+    app = _stream_builder(_astream_counter).with_tags({"env": "prod"}).with_hooks(hook).build()
+    _, container = await app.astream_result(halt_after=["stream"])
+    async for _ in container:
+        pass
+    assert ("pre_run_step", {"env": "prod"}) in hook.calls
+
+
+def test_run_hooks_that_predate_tags_still_work_for_tagged_apps_with_future_kwargs():
+    # Hooks take **future_kwargs, so a tagged app's extra argument is accepted
+    class _Hook(PreRunStepHook):
+        def pre_run_step(self, *, action, **future_kwargs: Any):
+            self.action = action.name
+
+    hook = _Hook()
+    _counter_builder().with_tags({"env": "prod"}).with_hooks(hook).build().step()
+    assert hook.action == "counter"

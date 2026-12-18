@@ -62,6 +62,8 @@ def application(
         )
         .with_state_persister(persister)
         .with_tracker(project="demo_counter", params={"storage_dir": storage_dir})
+        # Tags label the run in the Burr UI, which can filter the app list by them
+        .with_tags({"example": "hello-world-counter", "count_up_to": str(count_up_to)})
         .with_hooks(*hooks if hooks else [])
         .build()
     )

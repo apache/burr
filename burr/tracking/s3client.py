@@ -36,7 +36,6 @@ from burr.integrations.base import require_plugin
 from burr.tracking.base import SyncTrackingClient
 from burr.tracking.client import StateKey, StreamState
 from burr.tracking.common.models import (
-    ApplicationMetadataModel,
     ApplicationModel,
     AttributeModel,
     BeginEntryModel,
@@ -47,7 +46,10 @@ from burr.tracking.common.models import (
     FirstItemStreamModel,
     InitializeStreamModel,
     PointerModel,
+    S3ApplicationMetadataModel,
+    TagAssertionModel,
 )
+from burr.tracking.common.tags import TagAssertion
 from burr.visibility import ActionSpan
 
 logger = logging.getLogger(__name__)
@@ -322,6 +324,7 @@ class S3TrackingClient(SyncTrackingClient):
         application_graph: "ApplicationGraph",
         parent_pointer: Optional[burr_types.ParentPointer],
         spawning_parent_pointer: Optional[burr_types.ParentPointer],
+        tags: Optional[Dict[str, str]] = None,
         **future_kwargs: Any,
     ):
         graph = ApplicationModel.from_application_graph(
@@ -329,10 +332,15 @@ class S3TrackingClient(SyncTrackingClient):
         )
         graph_path = [str_partition_key(partition_key), app_id, "graph.json"]
         self.log_object(*graph_path, data=graph)
-        metadata = ApplicationMetadataModel(
+        # The tags go in the body, not the S3 object metadata, which is capped at 2 KB
+        metadata = S3ApplicationMetadataModel(
             partition_key=partition_key,
             parent_pointer=PointerModel.from_pointer(parent_pointer),
             spawning_parent_pointer=PointerModel.from_pointer(spawning_parent_pointer),
+            tags=[
+                TagAssertionModel(**TagAssertion(name=name, value=value).to_dict())
+                for name, value in (tags or {}).items()
+            ],
         )
         metadata_path = [str_partition_key(partition_key), app_id, "metadata.json"]
         # we put these here to allow for quicker retrieval on the server side

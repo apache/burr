@@ -142,13 +142,29 @@ class ApplicationModel(IdentifyingModel):
 
 
 class ApplicationMetadataModel(IdentifyingModel):
-    """Pydantic model that represents metadata for an application.
-    We will want to add tags here when we have them."""
+    """Pydantic model that represents metadata for an application."""
 
     partition_key: Optional[str] = None
     parent_pointer: Optional[PointerModel] = None  # pointer to parent data
     spawning_parent_pointer: Optional[PointerModel] = None  # pointer to spawning parent data
     type: str = "application_metadata"
+
+
+class TagAssertionModel(pydantic.BaseModel):
+    """A tag assertion, as stored in an S3 ``metadata.json`` body (see
+    :class:`burr.tracking.common.tags.TagAssertion`)."""
+
+    name: str
+    value: str
+    source: str = "tracker"
+    at: Optional[str] = None
+
+
+class S3ApplicationMetadataModel(ApplicationMetadataModel):
+    """Metadata the S3 tracker writes for each build of an application. It adds the build's tags,
+    so the S3 server can index them. The local tracker stores tags in ``tags.jsonl`` instead."""
+
+    tags: List[TagAssertionModel] = pydantic.Field(default_factory=list)
 
 
 INPUT_FILTERLIST = {"__tracer", "__context"}

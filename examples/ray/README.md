@@ -24,3 +24,8 @@ This is supporting code for two blog posts:
 2. [Parallel, Fault-Tolerant Agents with Burr/Ray](https://blog.dagworks.io/p/5baf1077-2490-44bc-afff-fcdafe18e819)
 
 You can find basic code in [application.py](application.py) and run it in [notebook.ipynb](notebook.ipynb). Read the blog posts to get a sense for the motivation/design behind this.
+
+Both applications are tagged (`example:parallel-poems`, plus `executor:threads` or `executor:ray`).
+The sub-application that writes each poem inherits its parent's tags, so filtering the Burr UI's
+app list by `example:parallel-poems` shows the parent applications and all their poems together.
+To tag the sub-applications differently, override `sub_application_tags()` on `GenerateAllPoems`.

@@ -58,6 +58,11 @@ through Burr's :ref:`tracing API <opentelref>` become nested spans. Any addition
 OpenTelemetry LLM instrumentation (e.g. ``opentelemetry-instrumentation-openai``)
 appears nested within the corresponding Burr step.
 
+An application's :ref:`tags <tracking-tags>` become trace tags (``name:value``) and trace metadata
+(``burr.app.tag.<name>``), so you can filter traces by them in Langfuse. Langfuse drops a tag over
+200 characters, so the bridge leaves those out of the trace tags (with a warning). Only the tags
+set when the application is built reach a trace.
+
 See the following resources for more information:
 
 - `Example in the repository <https://github.com/apache/burr/tree/main/examples/integrations/langfuse>`_
