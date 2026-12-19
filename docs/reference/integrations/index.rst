@@ -31,6 +31,7 @@ Integrations -- we will be adding more
    opentelemetry
    traceloop
    langfuse
+   agnost
    langchain
    pydantic
    haystack
