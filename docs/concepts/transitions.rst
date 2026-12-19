@@ -88,6 +88,11 @@ Available operators:
 
 Multiple keyword arguments are ANDed together. For more complex expressions, use ``expr()``.
 
+Developer-authored ``expr()`` conditions can use comprehensions, for example
+``expr("any(call['name'] == 'search' for call in tool_calls)")``. Here ``tool_calls``
+is read from state, while ``call`` is local to the comprehension. Other state values
+used inside the comprehension must also be present in state.
+
 Conditions are evaluated in the order they are specified, and the first one that evaluates to True will be the transition that is selected
 when determining which action to run next. If no condition evaluates to ``True``, the application execution will stop early.
 
