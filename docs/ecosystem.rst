@@ -160,6 +160,9 @@ Observability
      - :doc:`Reference <reference/integrations/traceloop>` |
        `Example <https://github.com/apache/burr/tree/main/examples/opentelemetry>`__ |
        `Blog post <https://blog.dagworks.io/p/9ef2488a-ff8a-4feb-b37f-1d9a781068ac/>`__
+   * - **Agnost AI**
+     - Conversation analytics and evals for agents in production. Export traces with Burr's OpenTelemetry bridge to see each conversation's model calls and tool calls.
+     - :doc:`Reference <reference/integrations/agnost>`
 
 ----
 
