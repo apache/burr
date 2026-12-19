@@ -25,6 +25,8 @@ import zipfile
 from pathlib import Path
 from typing import Optional
 
+import pytest
+
 
 def _load_verify_module():
     module_path = Path(__file__).resolve().parent.parent / "scripts" / "verify_apache_artifacts.py"
@@ -89,9 +91,7 @@ def test_verify_artifact_contents_passes_for_tarball_and_wheel():
                 "apache_burr-0.41.0.dist-info/WHEEL": b"Wheel-Version: 1.0\n",
                 "apache_burr-0.41.0.dist-info/licenses/NOTICE": _reference_text("NOTICE"),
                 "apache_burr-0.41.0.dist-info/licenses/DISCLAIMER": _reference_text("DISCLAIMER"),
-                "apache_burr-0.41.0.dist-info/licenses/LICENSE-wheel": _reference_text(
-                    "LICENSE-wheel"
-                ),
+                "apache_burr-0.41.0.dist-info/licenses/LICENSE": _reference_text("LICENSE-wheel"),
             },
         )
 
@@ -100,47 +100,36 @@ def test_verify_artifact_contents_passes_for_tarball_and_wheel():
         assert summary.ok is True
 
 
-def test_verify_signatures_reports_malformed_checksum_files_as_failures(monkeypatch):
-    """An empty or undecodable .sha512 file fails its check instead of aborting verification."""
-    with tempfile.TemporaryDirectory() as temp_dir:
-        artifacts_dir = Path(temp_dir) / "dist"
-        artifacts_dir.mkdir()
+@pytest.mark.parametrize(
+    "artifact_name",
+    ["apache_burr-0.43.0.tar.gz", "apache-burr-0.43.0-incubating-sdist.tar.gz"],
+)
+@pytest.mark.parametrize("license_name", ["LICENSE-sdist", "LICENSE", "LICENSE-wheel", None])
+def test_verify_sdist_requires_its_own_license(tmp_path, artifact_name, license_name):
+    files = {name: _reference_text(name) for name in ("NOTICE", "DISCLAIMER")}
+    if license_name is not None:
+        files["LICENSE"] = _reference_text(license_name)
+    _write_tar_gz(tmp_path / artifact_name, "apache_burr-0.43.0", files)
 
-        src_name = "apache-burr-0.43.0-incubating-src.tar.gz"
-        wheel_name = "apache_burr-0.43.0-py3-none-any.whl"
-        _write_tar_gz(artifacts_dir / src_name, "apache-burr-0.43.0-incubating-src", {"a": b"a"})
-        _write_wheel(artifacts_dir / wheel_name, {"apache_burr/__init__.py": b""})
-        (artifacts_dir / f"{src_name}.sha512").write_text("  \n", encoding="utf-8")
-        (artifacts_dir / f"{wheel_name}.sha512").write_bytes(b"\xff\xfe\x00")
-
-        # The fixtures are tiny and unsigned; only the checksum handling is under test.
-        monkeypatch.setattr(verify, "_verify_artifact_exists", lambda *args: True)
-        monkeypatch.setattr(verify, "_verify_artifact_signature", lambda *args: True)
-
-        summary = verify.VerificationSummary()
-        assert verify.verify_signatures(str(artifacts_dir), summary) is False
-
-        checksum_results = {
-            result.name: result for result in summary.results if result.name.startswith("SHA512")
-        }
-        assert set(checksum_results) == {
-            f"SHA512 checksum: {src_name}",
-            f"SHA512 checksum: {wheel_name}",
-        }
-        for result in checksum_results.values():
-            assert result.status == verify.FAIL
-            assert result.details
-        # The archive checks after the checksum still ran.
-        assert any(result.name == f"Readable tar.gz: {src_name}" for result in summary.results)
-        assert summary.ok is False
+    summary = verify.VerificationSummary()
+    expected_valid = license_name == "LICENSE-sdist"
+    assert verify.verify_artifact_contents(str(tmp_path), summary) is expected_valid
+    assert summary.ok is expected_valid
+    assert verify._release_artifact_map(str(tmp_path))["sdist"] == [artifact_name]
 
 
-def test_verify_artifact_contents_fails_when_wheel_license_file_is_missing():
+@pytest.mark.parametrize("license_name", [None, "LICENSE-wheel", "LICENSE"])
+def test_verify_artifact_contents_rejects_missing_old_or_source_license(license_name):
     with tempfile.TemporaryDirectory() as temp_dir:
         artifacts_dir = Path(temp_dir) / "dist"
         artifacts_dir.mkdir()
 
         wheel_path = artifacts_dir / "apache_burr-0.41.0-py3-none-any.whl"
+        license_files = {}
+        if license_name:
+            license_files[
+                f"apache_burr-0.41.0.dist-info/licenses/{license_name}"
+            ] = _reference_text(license_name)
         _write_wheel(
             wheel_path,
             {
@@ -149,13 +138,14 @@ def test_verify_artifact_contents_fails_when_wheel_license_file_is_missing():
                 "apache_burr-0.41.0.dist-info/WHEEL": b"Wheel-Version: 1.0\n",
                 "apache_burr-0.41.0.dist-info/licenses/NOTICE": _reference_text("NOTICE"),
                 "apache_burr-0.41.0.dist-info/licenses/DISCLAIMER": _reference_text("DISCLAIMER"),
+                **license_files,
             },
         )
 
         summary = verify.VerificationSummary()
         assert verify.verify_artifact_contents(str(artifacts_dir), summary) is False
         assert any(
-            result.name.endswith("contains LICENSE-wheel") and result.status == verify.FAIL
+            result.name.endswith("contains LICENSE") and result.status == verify.FAIL
             for result in summary.results
         )
 
@@ -166,7 +156,7 @@ def test_verify_reproducible_build_compares_rebuilt_outputs(monkeypatch):
         artifacts_dir.mkdir()
 
         source_tar = artifacts_dir / "apache-burr-0.41.0-incubating-src.tar.gz"
-        release_sdist = artifacts_dir / "apache-burr-0.41.0-incubating-sdist.tar.gz"
+        release_sdist = artifacts_dir / "apache_burr-0.41.0.tar.gz"
         release_wheel = artifacts_dir / "apache_burr-0.41.0-py3-none-any.whl"
 
         _write_tar_gz(source_tar, "apache-burr-0.41.0-incubating-src", {"README.md": b"source"})
@@ -293,16 +283,161 @@ def test_rat_scan_target_prefers_single_extracted_project_dir():
         assert rat_target == "apache-burr-0.41.0-incubating-src"
 
 
-def test_artifact_files_ignores_rat_reports():
+def test_artifact_files_ignores_unrelated_files(tmp_path):
+    artifacts = [
+        "apache-burr-0.43.0-incubating-src.tar.gz",
+        "apache_burr-0.43.0.tar.gz",
+        "apache-burr-0.43.0-incubating-sdist.tar.gz",
+        "apache_burr-0.43.0-py3-none-any.whl",
+    ]
+    unrelated = [
+        "KEYS",
+        "README.md",
+        "rat-report-sample.xml",
+        "rat-report-sample.txt",
+        "apache-rat-0.18.tar.gz",
+        "other_package-1.0-py3-none-any.whl",
+    ]
+    for name in artifacts + unrelated:
+        (tmp_path / name).write_bytes(b"content")
+    for name in artifacts:
+        for suffix in (".asc", ".sha512"):
+            (tmp_path / (name + suffix)).write_bytes(b"companion")
+    (tmp_path / "apache_burr-0.42.0-py3-none-any.whl").mkdir()
+
+    assert verify._artifact_files(str(tmp_path)) == sorted(artifacts)
+
+
+def test_verify_signatures_still_requires_artifact_companions(tmp_path):
+    wheel_path = tmp_path / "apache_burr-0.43.0-py3-none-any.whl"
+    _write_wheel(
+        wheel_path,
+        {
+            "burr/__init__.py": b"# example\n" * 200,
+            "apache_burr-0.43.0.dist-info/METADATA": b"Metadata-Version: 2.1\n",
+            "apache_burr-0.43.0.dist-info/WHEEL": b"Wheel-Version: 1.0\n",
+        },
+    )
+    (tmp_path / "KEYS").write_text("key file", encoding="utf-8")
+
+    summary = verify.VerificationSummary()
+    assert verify.verify_signatures(str(tmp_path), summary) is False
+    failures = [result for result in summary.results if result.status == verify.FAIL]
+    assert {result.details for result in failures} == {"missing .asc", "missing .sha512"}
+    assert all(wheel_path.name in result.name for result in failures)
+
+
+def test_verify_signatures_reports_malformed_checksum_files_as_failures(monkeypatch):
+    """An empty or undecodable .sha512 file fails its check instead of aborting verification."""
     with tempfile.TemporaryDirectory() as temp_dir:
-        artifacts_dir = Path(temp_dir)
-        (artifacts_dir / "apache_burr-0.41.0-py3-none-any.whl").write_bytes(b"wheel")
-        (artifacts_dir / "rat-report-sample.xml").write_text("report", encoding="utf-8")
-        (artifacts_dir / "rat-report-sample.txt").write_text("report", encoding="utf-8")
+        artifacts_dir = Path(temp_dir) / "dist"
+        artifacts_dir.mkdir()
 
-        artifact_files = verify._artifact_files(str(artifacts_dir))
+        src_name = "apache-burr-0.43.0-incubating-src.tar.gz"
+        wheel_name = "apache_burr-0.43.0-py3-none-any.whl"
+        _write_tar_gz(artifacts_dir / src_name, "apache-burr-0.43.0-incubating-src", {"a": b"a"})
+        _write_wheel(artifacts_dir / wheel_name, {"apache_burr/__init__.py": b""})
+        (artifacts_dir / f"{src_name}.sha512").write_text("  \n", encoding="utf-8")
+        (artifacts_dir / f"{wheel_name}.sha512").write_bytes(b"\xff\xfe\x00")
 
-        assert artifact_files == ["apache_burr-0.41.0-py3-none-any.whl"]
+        # The fixtures are tiny and unsigned; only the checksum handling is under test.
+        monkeypatch.setattr(verify, "_verify_artifact_exists", lambda *args: True)
+        monkeypatch.setattr(verify, "_verify_artifact_signature", lambda *args: True)
+
+        summary = verify.VerificationSummary()
+        assert verify.verify_signatures(str(artifacts_dir), summary) is False
+
+        checksum_results = {
+            result.name: result for result in summary.results if result.name.startswith("SHA512")
+        }
+        assert set(checksum_results) == {
+            f"SHA512 checksum: {src_name}",
+            f"SHA512 checksum: {wheel_name}",
+        }
+        for result in checksum_results.values():
+            assert result.status == verify.FAIL
+            assert result.details
+        # The archive checks after the checksum still ran.
+        assert any(result.name == f"Readable tar.gz: {src_name}" for result in summary.results)
+        assert summary.ok is False
+
+
+def test_verify_artifact_checksum_reports_malformed_file_without_exception(tmp_path):
+    """Regression: malformed .sha512 must be a structured FAIL, never an exception."""
+    payload = b"artifact payload"
+    artifact = tmp_path / "sample.bin"
+    artifact.write_bytes(payload)
+    checksum = tmp_path / "sample.bin.sha512"
+
+    for content in ("", "   \n\t\n", b"\xff\xfe1234"):
+        if isinstance(content, bytes):
+            checksum.write_bytes(content)
+        else:
+            checksum.write_text(content, encoding="utf-8")
+
+        summary = verify.VerificationSummary()
+        assert verify._verify_artifact_checksum(str(artifact), str(checksum), summary) is False
+        assert any(
+            result.status == verify.FAIL and result.name == "SHA512 checksum: sample.bin"
+            for result in summary.results
+        )
+
+
+def test_verify_artifact_checksum_reports_read_failure_without_exception(tmp_path, monkeypatch):
+    """Regression: a deterministic OSError while reading .sha512 becomes a FAIL."""
+    artifact = tmp_path / "sample.bin"
+    artifact.write_bytes(b"artifact payload")
+    checksum = tmp_path / "sample.bin.sha512"
+    checksum.write_text("0" * 128, encoding="utf-8")
+
+    real_open = open
+
+    def failing_open(path, *args, **kwargs):
+        if str(path) == str(checksum):
+            raise OSError("deterministic read failure")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", failing_open)
+    summary = verify.VerificationSummary()
+
+    assert verify._verify_artifact_checksum(str(artifact), str(checksum), summary) is False
+    assert any(
+        result.status == verify.FAIL and "unreadable checksum file" in result.details
+        for result in summary.results
+    )
+
+
+def test_verify_artifact_checksum_accepts_existing_formats_with_real_hashes(tmp_path):
+    """Compatibility: all currently accepted digest layouts still PASS with real hashes."""
+    payload = b"artifact payload"
+    artifact = tmp_path / "sample.bin"
+    artifact.write_bytes(payload)
+    checksum = tmp_path / "sample.bin.sha512"
+    digest = hashlib.sha512(payload).hexdigest()
+
+    for content in (
+        digest,
+        f"{digest}  sample.bin\n",
+        f"{digest} sample.bin\n",
+        f"  {digest}  \n",
+        f"{digest}\n",
+    ):
+        checksum.write_text(content, encoding="utf-8")
+        summary = verify.VerificationSummary()
+        assert verify._verify_artifact_checksum(str(artifact), str(checksum), summary) is True
+        assert summary.ok is True
+
+
+def test_verify_artifact_checksum_reports_mismatch_with_real_hash(tmp_path):
+    """Compatibility: a well-formed but non-matching digest remains a structured FAIL."""
+    artifact = tmp_path / "sample.bin"
+    artifact.write_bytes(b"artifact payload")
+    checksum = tmp_path / "sample.bin.sha512"
+    checksum.write_text(f"{'0' * 128}  sample.bin\n", encoding="utf-8")
+
+    summary = verify.VerificationSummary()
+    assert verify._verify_artifact_checksum(str(artifact), str(checksum), summary) is False
+    assert any(result.status == verify.FAIL for result in summary.results)
 
 
 def test_wheel_content_hashes_returns_sha256_per_file(tmp_path):
@@ -484,81 +619,3 @@ def test_verify_licenses_runs_rat_on_wheel_in_addition_to_tarball(tmp_path, monk
     assert result is True
     assert str(tar_path) in rat_targets
     assert str(wheel_path) in rat_targets
-
-
-def test_verify_artifact_checksum_reports_malformed_file_without_exception(tmp_path):
-    """Regression: malformed .sha512 must be a structured FAIL, never an exception."""
-    payload = b"artifact payload"
-    artifact = tmp_path / "sample.bin"
-    artifact.write_bytes(payload)
-    checksum = tmp_path / "sample.bin.sha512"
-
-    for content in ("", "   \n\t\n", b"\xff\xfe1234"):
-        if isinstance(content, bytes):
-            checksum.write_bytes(content)
-        else:
-            checksum.write_text(content, encoding="utf-8")
-
-        summary = verify.VerificationSummary()
-        assert verify._verify_artifact_checksum(str(artifact), str(checksum), summary) is False
-        assert any(
-            result.status == verify.FAIL and result.name == "SHA512 checksum: sample.bin"
-            for result in summary.results
-        )
-
-
-def test_verify_artifact_checksum_reports_read_failure_without_exception(tmp_path, monkeypatch):
-    """Regression: a deterministic OSError while reading .sha512 becomes a FAIL."""
-    artifact = tmp_path / "sample.bin"
-    artifact.write_bytes(b"artifact payload")
-    checksum = tmp_path / "sample.bin.sha512"
-    checksum.write_text("0" * 128, encoding="utf-8")
-
-    real_open = open
-
-    def failing_open(path, *args, **kwargs):
-        if str(path) == str(checksum):
-            raise OSError("deterministic read failure")
-        return real_open(path, *args, **kwargs)
-
-    monkeypatch.setattr("builtins.open", failing_open)
-    summary = verify.VerificationSummary()
-
-    assert verify._verify_artifact_checksum(str(artifact), str(checksum), summary) is False
-    assert any(
-        result.status == verify.FAIL and "unreadable checksum file" in result.details
-        for result in summary.results
-    )
-
-
-def test_verify_artifact_checksum_accepts_existing_formats_with_real_hashes(tmp_path):
-    """Compatibility: all currently accepted digest layouts still PASS with real hashes."""
-    payload = b"artifact payload"
-    artifact = tmp_path / "sample.bin"
-    artifact.write_bytes(payload)
-    checksum = tmp_path / "sample.bin.sha512"
-    digest = hashlib.sha512(payload).hexdigest()
-
-    for content in (
-        digest,
-        f"{digest}  sample.bin\n",
-        f"{digest} sample.bin\n",
-        f"  {digest}  \n",
-        f"{digest}\n",
-    ):
-        checksum.write_text(content, encoding="utf-8")
-        summary = verify.VerificationSummary()
-        assert verify._verify_artifact_checksum(str(artifact), str(checksum), summary) is True
-        assert summary.ok is True
-
-
-def test_verify_artifact_checksum_reports_mismatch_with_real_hash(tmp_path):
-    """Compatibility: a well-formed but non-matching digest remains a structured FAIL."""
-    artifact = tmp_path / "sample.bin"
-    artifact.write_bytes(b"artifact payload")
-    checksum = tmp_path / "sample.bin.sha512"
-    checksum.write_text(f"{'0' * 128}  sample.bin\n", encoding="utf-8")
-
-    summary = verify.VerificationSummary()
-    assert verify._verify_artifact_checksum(str(artifact), str(checksum), summary) is False
-    assert any(result.status == verify.FAIL for result in summary.results)
