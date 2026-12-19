@@ -110,17 +110,46 @@ jobs:
               // 14+ days since last review with no author response -> stale + draft
               if (daysSinceUpdate >= STALE_DAYS && !labels.includes(STALE_LABEL)) {
                 // Check if there's a review that the author hasn't responded to
-                const { data: reviews } = await github.rest.pulls.listReviews({
+                const reviews = await github.paginate(github.rest.pulls.listReviews, {
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   pull_number: pr.number,
+                  per_page: 100,
                 });
 
-                const hasUnaddressedReview = reviews.some(r =>
-                  r.user.login !== pr.user.login &&
-                  r.state !== 'APPROVED' &&
-                  r.state !== 'DISMISSED'
+                // A reviewer's effective stance is not simply their last review.
+                // CHANGES_REQUESTED stays outstanding until that reviewer approves
+                // or the review is dismissed; a later COMMENTED is new feedback.
+                const stance = new Map();
+                for (const r of reviews) {
+                  const login = r?.user?.login;
+                  if (!login || login === pr.user.login) continue;
+                  const state = String(r.state || '').toUpperCase();
+                  if (state === 'PENDING') continue;
+                  const prev = stance.get(login) || {
+                    changesRequested: false, commentPending: false, time: 0,
+                  };
+                  const time = r.submitted_at ? new Date(r.submitted_at).getTime() : 0;
+                  if (time < prev.time) continue;
+                  if (state === 'CHANGES_REQUESTED') {
+                    prev.changesRequested = true; prev.commentPending = false;
+                  } else if (state === 'APPROVED') {
+                    prev.changesRequested = false; prev.commentPending = false;
+                  } else if (state === 'COMMENTED') {
+                    prev.commentPending = true;
+                  } else if (state === 'DISMISSED') {
+                    prev.changesRequested = false; prev.commentPending = false;
+                  } else {
+                    // Unknown or malformed state: treat conservatively as feedback.
+                    prev.commentPending = true;
+                  }
+                  prev.time = time;
+                  stance.set(login, prev);
+                }
+                const hasUnaddressedReview = [...stance.values()].some(
+                  s => s.changesRequested || s.commentPending
                 );
+
 
                 if (!hasUnaddressedReview) {
                   console.log(`#${pr.number}: skipped (no unaddressed review)`);
@@ -136,26 +165,43 @@ jobs:
                   labels: [STALE_LABEL],
                 });
 
-                // Convert to draft via GraphQL
-                try {
-                  await github.graphql(`
-                    mutation($id: ID!) {
-                      convertPullRequestToDraft(input: { pullRequestId: $id }) {
-                        pullRequest { id }
+                // Convert to draft via GraphQL. Keep the raw error log for maintainers;
+                // only isDraft=true in the response confirms a successful conversion.
+                let draftState = 'unchanged';
+                if (pr.draft === true) {
+                  draftState = 'already-draft';
+                } else {
+                  try {
+                    const result = await github.graphql(`
+                      mutation($id: ID!) {
+                        convertPullRequestToDraft(input: { pullRequestId: $id }) {
+                          pullRequest { id isDraft }
+                        }
                       }
-                    }
-                  `, { id: pr.node_id });
-                } catch (e) {
-                  console.log(`#${pr.number}: could not convert to draft (${e.message})`);
+                    `, { id: pr.node_id });
+                    draftState = result?.convertPullRequestToDraft?.pullRequest?.isDraft === true
+                      ? 'converted' : 'unconfirmed';
+                  } catch (e) {
+                    console.log(`#${pr.number}: could not convert to draft (${e.message})`);
+                    draftState = 'unconfirmed';
+                  }
                 }
 
+                const draftLine = draftState === 'converted'
+                  ? 'This PR has been converted to draft.'
+                  : draftState === 'already-draft'
+                    ? 'This PR is already a draft.'
+                    : 'This PR has been marked stale. Draft conversion could not be confirmed.';
                 const staleMsg = [
                   `This PR has been inactive for ${daysSinceUpdate} days after receiving review feedback.`,
-                  'Converting to draft.',
+                  draftLine,
                   '',
-                  'Please mark it as ready for review when you have addressed the comments.',
+                  draftState === 'converted'
+                    ? 'Please mark it as ready for review when you have addressed the comments.'
+                    : 'Please address the review comments when you return.',
                   'If no activity occurs within 90 days, it will be closed automatically.',
                 ].join('\n');
+
 
                 await github.rest.issues.createComment({
                   owner: context.repo.owner,
