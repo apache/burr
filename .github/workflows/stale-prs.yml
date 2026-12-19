@@ -165,26 +165,43 @@ jobs:
                   labels: [STALE_LABEL],
                 });
 
-                // Convert to draft via GraphQL
-                try {
-                  await github.graphql(`
-                    mutation($id: ID!) {
-                      convertPullRequestToDraft(input: { pullRequestId: $id }) {
-                        pullRequest { id }
+                // Convert to draft via GraphQL. Keep the raw error log for maintainers;
+                // only isDraft=true in the response confirms a successful conversion.
+                let draftState = 'unchanged';
+                if (pr.draft === true) {
+                  draftState = 'already-draft';
+                } else {
+                  try {
+                    const result = await github.graphql(`
+                      mutation($id: ID!) {
+                        convertPullRequestToDraft(input: { pullRequestId: $id }) {
+                          pullRequest { id isDraft }
+                        }
                       }
-                    }
-                  `, { id: pr.node_id });
-                } catch (e) {
-                  console.log(`#${pr.number}: could not convert to draft (${e.message})`);
+                    `, { id: pr.node_id });
+                    draftState = result?.convertPullRequestToDraft?.pullRequest?.isDraft === true
+                      ? 'converted' : 'unconfirmed';
+                  } catch (e) {
+                    console.log(`#${pr.number}: could not convert to draft (${e.message})`);
+                    draftState = 'unconfirmed';
+                  }
                 }
 
+                const draftLine = draftState === 'converted'
+                  ? 'This PR has been converted to draft.'
+                  : draftState === 'already-draft'
+                    ? 'This PR is already a draft.'
+                    : 'This PR has been marked stale. Draft conversion could not be confirmed.';
                 const staleMsg = [
                   `This PR has been inactive for ${daysSinceUpdate} days after receiving review feedback.`,
-                  'Converting to draft.',
+                  draftLine,
                   '',
-                  'Please mark it as ready for review when you have addressed the comments.',
+                  draftState === 'converted'
+                    ? 'Please mark it as ready for review when you have addressed the comments.'
+                    : 'Please address the review comments when you return.',
                   'If no activity occurs within 90 days, it will be closed automatically.',
                 ].join('\n');
+
 
                 await github.rest.issues.createComment({
                   owner: context.repo.owner,
