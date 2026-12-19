@@ -246,6 +246,8 @@ class TaskBasedParallelAction(SingleStepAction):
     implementations may implement the tasks as either synchronous or asynchronous generators, synchronous implementations
     can only use synchronous generators. Furthermore, with asynchronous implementations, the generator for reduce
     will be asynchronous as well (regardless of whether your task functions are asynchronous).
+    If an asynchronous sub-application fails or is cancelled, the map cancels its
+    unfinished siblings and waits for them to exit before propagating the error.
     """
 
     def __init__(self):
@@ -296,9 +298,18 @@ class TaskBasedParallelAction(SingleStepAction):
                 This way we run through all of the task generators. These correspond to the task generation capabilities above (the map*/task generation stuff)
                 """
                 all_tasks = await async_utils.arealize(task_generator)
-                coroutines = [item.arun(context) for item in all_tasks]
-                results = await asyncio.gather(*coroutines)
-                # TODO -- yield in order...
+                children = [asyncio.create_task(item.arun(context)) for item in all_tasks]
+                group = asyncio.gather(*children)
+                try:
+                    # Handle parent cancellation here too, so a sibling already
+                    # running its cleanup doesn't receive a second cancellation.
+                    results = await asyncio.shield(group)
+                except BaseException:
+                    for child in children:
+                        child.cancel()
+                    # gather can finish on the first failure while siblings still run.
+                    await asyncio.gather(group, *children, return_exceptions=True)
+                    raise
                 for result in results:
                     yield result
 
