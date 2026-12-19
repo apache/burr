@@ -34,6 +34,7 @@ import { createContext, useEffect, useState } from 'react';
 import { Status, useLocationParams } from '../../../utils';
 import { GraphView } from './GraphView';
 import type { HoveredAction } from './hoverHighlight';
+import { StateFieldSelection } from './stateFieldHighlight';
 import { useSearchParams } from 'react-router-dom';
 
 export const REFRESH_INTERVAL = 500;
@@ -227,6 +228,7 @@ export const AppView = (props: {
   };
   const { projectId } = props;
   // const [currentActionIndex, setCurrentActionIndex] = useState<number | undefined>(undefined);
+  const [selectedStateField, setSelectedStateField] = useState<StateFieldSelection>();
   const [hoverIndex, setHoverIndex] = useState<SequenceLocation | undefined>(undefined);
   const [hoveredAction, setHoveredAction] = useState<HoveredAction | undefined>(undefined);
   // The two hover sources are exclusive: a row hover is one sequence, a graph hover is an action.
@@ -568,6 +570,8 @@ export const AppView = (props: {
                   hoverAction={hoverAction}
                   appId={appID}
                   partitionKey={partitionKey}
+                  selectedStateField={selectedStateField}
+                  onClearStateField={() => setSelectedStateField(undefined)}
                 />
               </div>
             )}
@@ -575,6 +579,8 @@ export const AppView = (props: {
         }
         secondItem={
           <AppStateView
+            selectedStateField={selectedStateField}
+            onSelectStateField={setSelectedStateField}
             steps={currentFocusStepsData?.steps || stepsSorted}
             stateMachine={currentFocusStepsData?.application || data.application}
             // stateMachine={data.application}

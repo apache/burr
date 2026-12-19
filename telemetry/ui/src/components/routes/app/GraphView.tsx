@@ -38,6 +38,12 @@ import 'reactflow/dist/style.css';
 import { AppContext, backgroundColorsForIndex } from './AppView';
 import { getActionStatus } from '../../../utils';
 import { getSmartEdge } from '@tisoap/react-flow-smart-edge';
+import {
+  StateFieldAccess,
+  StateFieldSelection,
+  selectedFieldForApplication,
+  stateFieldAccessByAction
+} from './stateFieldHighlight';
 
 const dagreOptions = {
   rankdir: 'TB', // Top to bottom layout (equivalent to ELK's UP direction)
@@ -85,11 +91,22 @@ const ActionNode = (props: { data: NodeData }) => {
     hoverAction,
     currentAction,
     hoveredActionName,
+    selectedStateField,
+    fieldAccessByAction,
     appId,
     partitionKey
   } = React.useContext(NodeStateProvider);
   const highlightedActions = [currentAction, ...(previousActions || [])].reverse();
   const name = props.data.label;
+  const fieldAccess = fieldAccessByAction.get(name);
+  const fieldClasses =
+    fieldAccess === 'read-write'
+      ? 'ring-4 ring-purple-500'
+      : fieldAccess === 'read'
+        ? 'ring-4 ring-dwdarkblue'
+        : fieldAccess === 'write'
+          ? 'ring-4 ring-dwred'
+          : '';
   const indexOfAction = highlightedActions.findIndex(
     (step) => step?.step_start_log.action === name
   );
@@ -113,7 +130,7 @@ const ActionNode = (props: { data: NodeData }) => {
     <>
       <Handle type="target" position={Position.Top} />
       <div
-        className={`${bgColor} ${opacity} ${additionalClasses} text-xl font-sans p-4 rounded-md border`}
+        className={`${bgColor} ${opacity} ${additionalClasses} ${fieldClasses} text-xl font-sans p-4 rounded-md border`}
         onMouseEnter={() =>
           setCurrentHoverAction({
             actionName: name,
@@ -124,6 +141,16 @@ const ActionNode = (props: { data: NodeData }) => {
         onMouseLeave={() => setCurrentHoverAction(undefined)}
       >
         {name}
+        {fieldAccess && (
+          <div className="text-xs text-gray-800 bg-white rounded px-1 mt-1">
+            {fieldAccess === 'read-write'
+              ? 'Reads / writes'
+              : fieldAccess === 'read'
+                ? 'Reads'
+                : 'Writes'}{' '}
+            {selectedStateField}
+          </div>
+        )}
       </div>
       <Handle type="source" position={Position.Bottom} id="a" />
     </>
@@ -320,6 +347,8 @@ type NodeState = {
   highlightedActions: Step[] | undefined; // one for each highlighted action, in order from most recent to least recent
   hoverAction: Step | undefined; // the action currently being hovered over in the telemetry list
   currentAction: Step | undefined; // the action currently being viewed
+  selectedStateField: string | undefined;
+  fieldAccessByAction: Map<string, StateFieldAccess>;
   hoveredActionName: string | undefined; // graph-node hover, already scoped to this application
   appId: string;
   partitionKey: string | null;
@@ -328,6 +357,8 @@ const NodeStateProvider = createContext<NodeState>({
   highlightedActions: undefined,
   hoverAction: undefined,
   currentAction: undefined,
+  selectedStateField: undefined,
+  fieldAccessByAction: new Map(),
   hoveredActionName: undefined,
   appId: '',
   partitionKey: null
@@ -340,8 +371,19 @@ export const _Graph = (props: {
   hoverAction: Step | undefined;
   appId: string;
   partitionKey: string | null;
+  selectedStateField?: StateFieldSelection;
+  onClearStateField?: () => void;
 }) => {
   const [showInputs, setShowInputs] = useState(true);
+  const selectedStateField = selectedFieldForApplication(
+    props.selectedStateField,
+    props.appId,
+    props.partitionKey
+  );
+  const fieldAccessByAction = useMemo(
+    () => stateFieldAccessByAction(props.stateMachine.actions, selectedStateField),
+    [props.stateMachine.actions, selectedStateField]
+  );
 
   const [nodes, setNodes] = useState<NodeType[]>([]);
   const [edges, setEdges] = useState<EdgeType[]>([]);
@@ -393,6 +435,8 @@ export const _Graph = (props: {
       hoverAction: props.hoverAction,
       currentAction: props.currentAction,
       hoveredActionName,
+      selectedStateField,
+      fieldAccessByAction,
       appId: props.appId,
       partitionKey: props.partitionKey
     }),
@@ -401,6 +445,8 @@ export const _Graph = (props: {
       props.hoverAction,
       props.currentAction,
       hoveredActionName,
+      selectedStateField,
+      fieldAccessByAction,
       props.appId,
       props.partitionKey
     ]
@@ -414,6 +460,23 @@ export const _Graph = (props: {
           <span className="ml-2">Show Inputs</span>
         </label>
 
+        {selectedStateField !== undefined && (
+          <div className="absolute top-16 left-2 z-10 bg-white p-2 rounded shadow text-sm">
+            <div className="flex gap-3 items-center">
+              <span>
+                State field: <strong>{selectedStateField}</strong>
+              </span>
+              <button type="button" className="nokey underline" onClick={props.onClearStateField}>
+                Clear
+              </button>
+            </div>
+            <div className="flex gap-3 mt-1 text-xs">
+              <span className="text-dwdarkblue">Reads</span>
+              <span className="text-dwred">Writes</span>
+              <span className="text-purple-700">Reads / writes</span>
+            </div>
+          </div>
+        )}
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -438,6 +501,8 @@ export const GraphView = (props: {
   hoverAction: Step | undefined;
   appId: string;
   partitionKey: string | null;
+  selectedStateField?: StateFieldSelection;
+  onClearStateField?: () => void;
 }) => {
   const parentRef = useRef<HTMLDivElement | null>(null);
   const childRef = useRef<HTMLDivElement | null>(null);
@@ -453,6 +518,8 @@ export const GraphView = (props: {
             hoverAction={props.hoverAction}
             appId={props.appId}
             partitionKey={props.partitionKey}
+            selectedStateField={props.selectedStateField}
+            onClearStateField={props.onClearStateField}
           />
         </ReactFlowProvider>
       </div>

@@ -19,7 +19,6 @@
 
 import { BookOpenIcon, PencilIcon } from '@heroicons/react/24/outline';
 import { ActionModel } from '../../../api';
-import { ChipGroup } from '../../common/chip';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { base16AteliersulphurpoolLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
 
@@ -49,7 +48,11 @@ export const CodeView = (props: { code: string }) => {
  *
  * TODO -- add inputs
  */
-export const ActionView = (props: { currentAction: ActionModel | undefined }) => {
+export const ActionView = (props: {
+  currentAction: ActionModel | undefined;
+  selectedStateField?: string;
+  onSelectStateField: (field: string | undefined) => void;
+}) => {
   if (props.currentAction === undefined) {
     return <div></div>;
   }
@@ -60,16 +63,33 @@ export const ActionView = (props: { currentAction: ActionModel | undefined }) =>
   return (
     <div className="h-full w-full pl-1 pt-2 gap-2 flex flex-col">
       <h1 className="text-2xl text-gray-600 font-semibold">{name}</h1>
-      <ChipGroup
-        chips={reads}
-        type="stateRead"
-        label={<BookOpenIcon className="h-6 w-6 text-gray-500" />}
-      />
-      <ChipGroup
-        chips={writes}
-        type="stateWrite"
-        label={<PencilIcon className="h-6 w-6 text-gray-500" />}
-      />
+      {[
+        { fields: reads, kind: 'Reads', color: 'bg-dwdarkblue', icon: BookOpenIcon },
+        { fields: writes, kind: 'Writes', color: 'bg-dwred', icon: PencilIcon }
+      ].map(({ fields, kind, color, icon: Icon }) => (
+        <div className="flex gap-2" key={kind}>
+          <Icon className="h-6 w-6 text-gray-500" aria-label={kind} />
+          <div className="flex flex-wrap gap-2">
+            {fields.map((field) => (
+              <button
+                key={field}
+                type="button"
+                aria-label={`${kind} ${field}: highlight related actions`}
+                aria-pressed={props.selectedStateField === field}
+                className={`nokey ${color} rounded-lg p-1 px-3 text-xs font-semibold text-white hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 ${props.selectedStateField === field ? 'ring-2 ring-gray-600 ring-offset-2' : ''}`}
+                onClick={() =>
+                  props.onSelectStateField(props.selectedStateField === field ? undefined : field)
+                }
+              >
+                {field}
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
+      <p className="text-xs text-gray-500">
+        Select a state field to highlight its readers and writers in the graph.
+      </p>
       <CodeView code={props.currentAction.code} />
     </div>
   );

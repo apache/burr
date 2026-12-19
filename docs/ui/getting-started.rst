@@ -87,3 +87,23 @@ can reload state from any past run for debugging:
     )
 
 See :ref:`tracking` for the full tracking client reference.
+
+-------------------------------
+Following State Between Actions
+-------------------------------
+
+Select a step and open its **Code** tab. Click a field in its reads or writes
+list to highlight actions in the graph that declare access to that field.
+Readers have a blue outline, writers a red outline, and actions that both read
+and write it a purple outline. Each highlighted node also names its access type.
+
+Click the same field again, or use **Clear** in the graph, to remove the highlight.
+When the graph is displayed as a separate tab, select the field in **Code** and
+then open **Graph**. Highlights are scoped to the selected application and
+partition. They show declared read/write relationships, not which action
+produced a particular value during a run.
+
+.. figure:: ../_static/state-field-highlighting.png
+   :alt: Selecting prompt highlights its writer, reader, and read/write action in the graph.
+
+   An example trace with the ``prompt`` field selected in the Code tab.
