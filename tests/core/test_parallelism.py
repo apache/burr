@@ -994,6 +994,88 @@ def test_map_reduce_function_e2e():
     assert len(grouped_events) == 9  # cartesian product of 3 actions and 3 states
 
 
+@pytest.mark.parametrize("source", ["single", "list", "generator", "decorated", "graph"])
+def test_map_reduce_action_sync_sources(source):
+    calls = []
+    sub_action = simple_single_fn_subgraph.bind(identifying_number=1000)
+
+    def factory(state, context, inputs):
+        calls.append("actions")
+        if source == "single":
+            return sub_action
+        if source == "list":
+            return [sub_action]
+        return (item for item in [sub_action])
+
+    def states(state, context, inputs):
+        calls.append("states")
+        item = state.update(input_number=100, number_to_add=10)
+        if source == "list":
+            return [item]
+        if source == "generator":
+            return (item for item in [item])
+        return item
+
+    sources = {"decorated": sub_action, "graph": RunnableGraph.create(sub_action)}
+    action = map_reduce_action(
+        action=sources.get(source, factory),
+        state=states,
+        reducer=lambda state, items: state.update(
+            outputs=[item["output_number"] for item in items]
+        ),
+        reads=[],
+        writes=["outputs"],
+        inputs=[],
+    )
+    app = ApplicationBuilder().with_actions(map=action).with_entrypoint("map").build()
+
+    _, _, state = app.run(halt_after=["map"])
+
+    assert state["outputs"] == [1111]
+    assert calls == (["states"] if source in sources else ["actions", "states"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("async_actions", [False, True])
+async def test_map_reduce_action_mixed_async_sources(async_actions):
+    calls = []
+    sub_action = simple_single_fn_subgraph_async.bind(identifying_number=1000)
+
+    def sync_actions(state, context, inputs):
+        calls.append("actions")
+        return [sub_action]
+
+    async def async_action_source(state, context, inputs):
+        calls.append("actions")
+        yield sub_action
+
+    def sync_states(state, context, inputs):
+        calls.append("states")
+        return state.update(input_number=100, number_to_add=10)
+
+    async def async_state_source(state, context, inputs):
+        calls.append("states")
+        yield state.update(input_number=100, number_to_add=10)
+
+    async def reduce(state, items):
+        return state.update(outputs=[item["output_number"] async for item in items])
+
+    action = map_reduce_action(
+        action=async_action_source if async_actions else sync_actions,
+        state=sync_states if async_actions else async_state_source,
+        reducer=reduce,
+        reads=[],
+        writes=["outputs"],
+        inputs=[],
+    )
+    app = await ApplicationBuilder().with_actions(map=action).with_entrypoint("map").abuild()
+
+    _, _, state = await app.arun(halt_after=["map"])
+
+    assert state["outputs"] == [1111]
+    assert sorted(calls) == ["actions", "states"]
+
+
 class DummyTracker(SyncTrackingClient):
     def __init__(self, parent: Optional["DummyTracker"] = None):
         self.parent = parent

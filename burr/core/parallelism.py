@@ -21,9 +21,11 @@ import dataclasses
 import hashlib
 import inspect
 import logging
+from collections.abc import Iterable
 from typing import (
     Any,
     AsyncGenerator,
+    Awaitable,
     Callable,
     Dict,
     Generator,
@@ -38,7 +40,7 @@ from typing import (
 from burr.common import async_utils
 from burr.common.async_utils import SyncOrAsyncGenerator, SyncOrAsyncGeneratorOrItemOrList
 from burr.core import Action, ApplicationBuilder, ApplicationContext, Graph, State
-from burr.core.action import SingleStepAction
+from burr.core.action import FunctionBasedAction, SingleStepAction
 from burr.core.application import ApplicationIdentifiers
 from burr.core.graph import GraphBuilder
 from burr.core.persistence import BaseStateLoader, BaseStateSaver
@@ -798,6 +800,19 @@ class MapStates(MapActionsAndStates, abc.ABC):
         pass
 
 
+_MapItem = TypeVar("_MapItem")
+
+
+def _map_reduce_source(
+    value: SyncOrAsyncGeneratorOrItemOrList[_MapItem],
+) -> SyncOrAsyncGenerator[_MapItem]:
+    if inspect.isgenerator(value) or inspect.isasyncgen(value):
+        return value
+    if isinstance(value, Iterable) and not isinstance(value, State):
+        return (item for item in value)
+    return (item for item in (value,))
+
+
 class PassThroughMapActionsAndStates(MapActionsAndStates):
     def __init__(
         self,
@@ -805,11 +820,14 @@ class PassThroughMapActionsAndStates(MapActionsAndStates):
             SubgraphType,
             List[SubgraphType],
             Callable[
-                [State, ApplicationContext, Dict[str, Any]], SyncOrAsyncGenerator[SubgraphType]
+                [State, ApplicationContext, Dict[str, Any]],
+                SyncOrAsyncGeneratorOrItemOrList[SubgraphType],
             ],
         ],
-        state: Callable[[State, ApplicationContext, Dict[str, Any]], SyncOrAsyncGenerator[State]],
-        reducer: Callable[[State, SyncOrAsyncGenerator[State]], State],
+        state: Callable[
+            [State, ApplicationContext, Dict[str, Any]], SyncOrAsyncGeneratorOrItemOrList[State]
+        ],
+        reducer: Callable[[State, SyncOrAsyncGenerator[State]], Union[State, Awaitable[State]]],
         reads: List[str],
         writes: List[str],
         inputs: List[str],
@@ -825,41 +843,26 @@ class PassThroughMapActionsAndStates(MapActionsAndStates):
     def actions(
         self, state: State, context: ApplicationContext, inputs: Dict[str, Any]
     ) -> SyncOrAsyncGenerator[SubgraphType]:
-        if isinstance(self._action_or_generator, list):
-            for action in self._action_or_generator:
-                yield action
-            return
-        if isinstance(self._action_or_generator, SubgraphType):
-            yield self._action_or_generator
-        else:
-            gen = self._action_or_generator(state, context, inputs)
-            if inspect.isasyncgen(gen):
-
-                async def gen():
-                    async for item in self._action_or_generator(state, context, inputs):
-                        yield item
-
-                return gen()
-            else:
-                yield from self._action_or_generator(state, context, inputs)
+        actions = self._action_or_generator
+        if (
+            callable(actions)
+            and not isinstance(actions, Action)
+            and not hasattr(actions, FunctionBasedAction.ACTION_FUNCTION)
+        ):
+            actions = actions(state, context, inputs)
+        return _map_reduce_source(actions)
 
     def states(
         self, state: State, context: ApplicationContext, inputs: Dict[str, Any]
-    ) -> Generator[State, None, None]:
-        gen = self._state_or_generator(state, context, inputs)
-        if isinstance(gen, State):
-            yield gen
-        if inspect.isasyncgen(gen):
+    ) -> SyncOrAsyncGenerator[State]:
+        return _map_reduce_source(self._state_or_generator(state, context, inputs))
 
-            async def gen():
-                async for item in self._state_or_generator(state, context, inputs):
-                    yield item
+    def is_async(self) -> bool:
+        return inspect.iscoroutinefunction(self._reducer)
 
-            return gen()
-        else:
-            yield from gen
-
-    def reduce(self, state: State, states: SyncOrAsyncGenerator[State]) -> State:
+    def reduce(
+        self, state: State, states: SyncOrAsyncGenerator[State]
+    ) -> Union[State, Awaitable[State]]:
         return self._reducer(state, states)
 
     @property
@@ -884,12 +887,16 @@ def map_reduce_action(
     state: Callable[
         [State, ApplicationContext, Dict[str, Any]], SyncOrAsyncGeneratorOrItemOrList[State]
     ],
-    reducer: Callable[[State, SyncOrAsyncGenerator[State]], State],
+    reducer: Callable[[State, SyncOrAsyncGenerator[State]], Union[State, Awaitable[State]]],
     reads: List[str],
     writes: List[str],
     inputs: List[str],
 ):
-    """Experimental API for creating a map-reduce action easily. We'll be improving this."""
+    """Create an experimental map-reduce action from values or generator factories.
+
+    An ``async def`` reducer receives an async generator of result states and
+    can be used with either synchronous or asynchronous source generators.
+    """
     return PassThroughMapActionsAndStates(
         action=action, state=state, reducer=reducer, reads=reads, writes=writes, inputs=inputs
     )
