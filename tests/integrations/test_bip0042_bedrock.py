@@ -317,6 +317,40 @@ class TestBedrockStreamingActionInterface:
         assert chunks[2]["response"] == "hello world"
         mock_client.converse_stream.assert_called_once()
 
+    def test_streaming_writes_usage_and_stop_reason(self):
+        """usage and stop_reason come from the messageStop and metadata stream events."""
+        usage = {"inputTokens": 3, "outputTokens": 1, "totalTokens": 4}
+        mock_client = MagicMock()
+        mock_client.converse_stream.return_value = {
+            "stream": [
+                {"messageStart": {"role": "assistant"}},
+                {"contentBlockDelta": {"delta": {"text": "hi"}, "contentBlockIndex": 0}},
+                {"contentBlockStop": {"contentBlockIndex": 0}},
+                {"messageStop": {"stopReason": "end_turn"}},
+                {"metadata": {"usage": usage, "metrics": {"latencyMs": 10}}},
+            ]
+        }
+
+        action = BedrockStreamingAction(
+            model_id="test-model",
+            input_mapper=lambda s: {"messages": [{"role": "user", "content": "hi"}]},
+            reads=[],
+            writes=["response", "usage", "stop_reason"],
+            client=mock_client,
+        )
+
+        chunks = list(action.stream_run(State({})))
+        final = chunks[-1]
+        assert final["complete"] is True
+        assert final["response"] == "hi"
+        assert final["usage"] == usage
+        assert final["stop_reason"] == "end_turn"
+
+        new_state = action.update(final, State({}))
+        assert new_state.get("response") == "hi"
+        assert new_state.get("usage") == usage
+        assert new_state.get("stop_reason") == "end_turn"
+
     def test_streaming_guardrail_requires_version(self):
         with pytest.raises(ValueError, match="guardrail_version is required"):
             BedrockStreamingAction(
