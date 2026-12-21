@@ -53,6 +53,8 @@ def test_permissions_allow_preview_and_comment():
     perms = _load()[0]["permissions"]
     assert perms["pull-requests"] == "write"
     assert perms["contents"] == "write"
+    # Needed by the preview step's Pages API lookup; without it the comment has no preview URL.
+    assert perms["pages"] == "read"
 
 
 def test_no_cname_written():

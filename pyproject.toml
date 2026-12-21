@@ -96,6 +96,7 @@ tests = [
   "anyio",
   "pytest",
   "pytest-asyncio",
+  "pyyaml",
   "apache-burr[graphviz]",
   "apache-burr[hamilton]",
   "langchain_core",
