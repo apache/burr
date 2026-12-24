@@ -28,22 +28,40 @@ that will be used by lifecycle hooks to save and load state.
 
 We currently support the following database integrations:
 
-.. table:: Burr Implemented Persisters
-    :widths: auto
+.. list-table:: Burr Implemented Persisters
+       :header-rows: 1
 
-    +-------------+-----------------------------------------------------------------+---------------------------------------------------------------------+
-    | Database    | Sync                                                            | Async                                                               |
-    +=============+===========+=====================================================+===============+=====================================================+
-    | SQLite      | sqlite3   | :ref:`SQLitePersister <syncsqliteref>`              | aiosqlite     | :ref:`AsyncSQLitePersister <asyncsqliteref>`        |
-    +-------------+-----------+-----------------------------------------------------+---------------+-----------------------------------------------------+
-    | PostgreSQL  | psycopg2  | :ref:`PostgreSQLPersister <syncpostgresref>`        | asyncpg       | :ref:`AsyncPostgreSQLPersister <asyncpostgresref>`  |
-    +-------------+-----------+-----------------------------------------------------+---------------+-----------------------------------------------------+
-    | Redis       | redis     | :ref:`RedisBasePersister <syncredisref>`            | redis.asyncio | :ref:`AsyncRedisBasePersister <asyncredisref>`      |
-    +-------------+-----------+-----------------------------------------------------+---------------+-----------------------------------------------------+
-    | MongoDB     | pymongo   | :ref:`MongoDBBasePersister <syncmongoref>`          | ❌            | ❌                                                  |
-    +-------------+-----------+-----------------------------------------------------+---------------+-----------------------------------------------------+
-    | Aerospike   | aerospike | :ref:`AerospikeBasePersister <syncaerospikeref>`    | ❌            | ❌                                                  |
-    +-------------+-----------+-----------------------------------------------------+---------------+-----------------------------------------------------+
+       * - Database
+         - Sync library
+         - Sync persister
+         - Async library
+         - Async persister
+       * - SQLite
+         - sqlite3
+         - :ref:`SQLitePersister <syncsqliteref>`
+         - aiosqlite
+         - :ref:`AsyncSQLitePersister <asyncsqliteref>`
+       * - PostgreSQL
+         - psycopg2
+         - :ref:`PostgreSQLPersister <syncpostgresref>`
+         - asyncpg
+         - :ref:`AsyncPostgreSQLPersister <asyncpostgresref>`
+       * - Redis
+         - redis
+         - :ref:`RedisBasePersister <syncredisref>`
+         - redis.asyncio
+         - :ref:`AsyncRedisBasePersister <asyncredisref>`
+       * - MongoDB
+         - pymongo
+         - :ref:`MongoDBBasePersister <syncmongoref>`
+         - ❌
+         - ❌
+       * - Aerospike
+         - aerospike
+         - :ref:`AerospikeBasePersister <syncaerospikeref>`
+         - aerospike-sdk
+         - :ref:`AsyncAerospikeBasePersister <asyncaerospikeref>`
+
 
 We follow the naming convention ``b_dependency-library``, where the ``b_`` is used to avoid name
 clashing with the underlying library. We chose the library name in case we implement the same database
@@ -164,6 +182,31 @@ Currently we support the following, although we highly recommend you contribute 
    :members:
 
    .. automethod:: __init__
+
+
+.. _asyncaerospikeref:
+
+.. autoclass:: burr.integrations.persisters.b_aerospike_sdk.AsyncAerospikeBasePersister
+   :members:
+
+   .. automethod:: __init__
+
+The asyncio Aerospike persister requires Python 3.11+ and Aerospike Server 8.2.0+.
+It shares the synchronous persister's on-disk format when configured with the same
+namespace, sets, and key prefix, but uses the independent ``aerospike-sdk`` client
+and independent ``AsyncAerospikePersistence*`` exception classes. Legacy
+``aerospike`` client configuration dictionaries are not portable to
+``aerospike-sdk``; use ``hosts`` plus the supported ``client_config`` keys
+(``username``, ``password``, ``tls``, and ``cluster_name``), ``system_settings``,
+or an injected connected cluster/behavior.
+
+One multiplexed SDK cluster per process is the recommended shape. Size
+``SystemSettings.max_connections_per_node`` for total process concurrency rather
+than concurrency divided by node count. Await ``persister.initialize()`` before
+building the application with ``ApplicationBuilder.abuild()``. Share the
+persister across tasks on the event loop that connected the cluster, including
+when injecting an existing cluster. Close owned clusters on that loop with
+``await cleanup()`` or ``async with``. Injected clusters remain caller-owned.
 
 .. _asyncredisref:
 
