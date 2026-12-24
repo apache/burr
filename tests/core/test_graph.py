@@ -277,3 +277,76 @@ def test_get_actions_by_tag():
     assert len(graph.get_actions_by_tag("tag3")) == 1
     with pytest.raises(ValueError, match="not found"):
         graph.get_actions_by_tag("tag4")
+
+
+def _routing_graph():
+    return (
+        GraphBuilder()
+        .with_actions(
+            start=base_counter_action,
+            small=Result("count"),
+            big=Result("count"),
+            fallback=Result("count"),
+        )
+        .with_transitions(
+            ("start", "small", Condition.expr("count < 10")),
+            ("start", "big", Condition.expr("count >= 5")),
+            ("start", "fallback"),
+        )
+        .build()
+    )
+
+
+def test_evaluate_transitions_first_match_wins():
+    graph = _routing_graph()
+    evaluations = graph.evaluate_transitions("start", State({"count": 7}))
+    assert [(e.to_action, e.result, e.selected) for e in evaluations] == [
+        ("small", True, True),
+        ("big", True, False),
+        ("fallback", True, False),
+    ]
+    assert evaluations[0].from_action == "start"
+    assert evaluations[0].condition == "count < 10"
+    assert evaluations[0].is_default is False
+    assert evaluations[2].condition == "default"
+    assert evaluations[2].is_default is True
+    # The selected evaluation agrees with the runtime selection path
+    selected = [e for e in evaluations if e.selected]
+    assert len(selected) == 1
+    assert graph.get_next_node("start", State({"count": 7}), "start").name == selected[0].to_action
+
+
+def test_evaluate_transitions_default_fallback():
+    graph_no_default_match = (
+        GraphBuilder()
+        .with_actions(start=base_counter_action, big=Result("count"), fallback=Result("count"))
+        .with_transitions(
+            ("start", "big", Condition.expr("count >= 5")),
+            ("start", "fallback"),
+        )
+        .build()
+    )
+    evaluations = graph_no_default_match.evaluate_transitions("start", State({"count": 3}))
+    assert [(e.to_action, e.result, e.selected, e.is_default) for e in evaluations] == [
+        ("big", False, False, False),
+        ("fallback", True, True, True),
+    ]
+
+
+def test_evaluate_transitions_no_match():
+    graph = (
+        GraphBuilder()
+        .with_actions(start=base_counter_action, big=Result("count"))
+        .with_transitions(("start", "big", Condition.expr("count >= 5")))
+        .build()
+    )
+    evaluations = graph.evaluate_transitions("start", State({"count": 3}))
+    assert [(e.to_action, e.result, e.selected) for e in evaluations] == [("big", False, False)]
+    assert graph.get_next_node("start", State({"count": 3}), "start") is None
+
+
+def test_evaluate_transitions_no_outgoing_and_unknown_action():
+    graph = _routing_graph()
+    assert graph.evaluate_transitions("small", State({"count": 1})) == []
+    with pytest.raises(ValueError, match="not found"):
+        graph.evaluate_transitions("nope", State({"count": 1}))

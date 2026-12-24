@@ -38,6 +38,34 @@ class Transition:
     condition: Condition
 
 
+@dataclasses.dataclass(frozen=True)
+class TransitionEvaluation:
+    """The result of evaluating one outgoing transition against a state.
+
+    Returned by :meth:`Graph.evaluate_transitions` and
+    ``Application.evaluate_transitions`` to make edge conditions easy to
+    test and verify without running the application.
+
+    :param from_action: Name of the action the transition leaves from.
+    :param to_action: Name of the action the transition leads to.
+    :param condition: Name of the transition condition. For
+        ``Condition.expr``/``Condition.safe_expr`` this is the expression
+        string itself; for the default transition it is ``"default"``.
+    :param result: Whether the condition evaluated to ``True``.
+    :param selected: Whether this is the transition the application would
+        take, i.e. the first one (in declaration order) whose condition
+        evaluated to ``True``. At most one evaluation is selected.
+    :param is_default: Whether this is the default (fallback) transition.
+    """
+
+    from_action: str
+    to_action: str
+    condition: str
+    result: bool
+    selected: bool
+    is_default: bool
+
+
 def _validate_actions(actions: Optional[List[Action]]):
     assert_set(actions, "_actions", "with_actions")
     if len(actions) == 0:
@@ -183,6 +211,49 @@ class Graph:
             if condition.run(state)[Condition.KEY]:
                 return self._action_map[next_action]
         return None
+
+    def evaluate_transitions(self, from_action: str, state: State) -> List[TransitionEvaluation]:
+        """Evaluates every outgoing transition of an action against a state.
+
+        This is meant for testing and verifying edge conditions (for example,
+        catching a typo in an ``expr``) without running the application. It
+        uses the same adjacency order and condition evaluation as
+        :meth:`get_next_node`, so the evaluation marked ``selected`` is the
+        transition the application would take next. Unlike ``get_next_node``,
+        which stops at the first matching condition, this evaluates *all*
+        outgoing conditions so each one can be inspected; condition
+        resolvers should therefore be pure functions of state.
+
+        Evaluating transitions does not mutate the state or advance the
+        application.
+
+        :param from_action: Name of the action whose outgoing transitions
+            should be evaluated.
+        :param state: State to evaluate the conditions against.
+        :return: One :class:`TransitionEvaluation` per outgoing transition,
+            in declaration order. Empty if the action has no outgoing
+            transitions.
+        :raises ValueError: If ``from_action`` is not an action in the graph,
+            or a condition reads a key missing from ``state``.
+        """
+        self.get_action(from_action)  # validates that the action exists
+        evaluations = []
+        selected_found = False
+        for to_action, condition in self._adjacency_map.get(from_action, []):
+            result = bool(condition.run(state)[Condition.KEY])
+            selected = result and not selected_found
+            selected_found = selected_found or selected
+            evaluations.append(
+                TransitionEvaluation(
+                    from_action=from_action,
+                    to_action=to_action,
+                    condition=condition.name,
+                    result=result,
+                    selected=selected,
+                    is_default=condition.name == "default",
+                )
+            )
+        return evaluations
 
     def get_action(self, action_name: str) -> Optional[Action]:
         """Gets an action object given the action name"""
