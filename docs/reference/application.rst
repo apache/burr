@@ -56,3 +56,6 @@ The ``GraphBuilder`` class is used to build a graph, and the ``Graph`` class can
 
 .. autoclass:: burr.core.graph.Graph
    :members:
+
+.. autoclass:: burr.core.graph.TransitionEvaluation
+   :members:
