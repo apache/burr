@@ -27,7 +27,9 @@ on:
     types: [opened, synchronize, reopened]
 
 permissions:
-  contents: write
+  contents: write # push PR previews to gh-pages
+  pull-requests: write # create/update the preview comment
+  pages: read # look up the Pages URL for the preview link
 
 concurrency: ci-${{ github.ref }}
 
@@ -36,7 +38,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       PR_PATH: pull/${{github.event.number}}
-      BASE_URL: https://burr.apache.org/pull/${{github.event.number}}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -48,16 +49,6 @@ jobs:
       - name: Sphinx build
         run: |
           sphinx-build docs -b dirhtml _build
-          echo "burr.apache.org" > _build/CNAME # keep the cname file which this clobbers -- todo, unhardcode
-      - name: Comment on PR
-        uses: hasura/comment-progress@v2.3.0
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          repository: ${{ github.repository }}
-          number: ${{ github.event.number }}
-          id: deploy-preview
-          message: "Starting deployment of preview ⏳..."
       - name: Build PR preview website
         uses: peaceiris/actions-gh-pages@v4
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -65,20 +56,41 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: _build/
           destination_dir: ${{ env.PR_PATH }} # TODO you need to set this if you're using a custom domain. Otherwise you can remove it.
-      - name: Deploy to GitHub Pages
-        uses: peaceiris/actions-gh-pages@v4
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        with:
-          publish_branch: gh-pages
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: _build/
-          keep_files: true # Add this line to keep existing files in the gh-pages branch
-      - name: Update comment
-        uses: hasura/comment-progress@v2.3.0
+      - name: Comment preview link on PR
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@v9
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          repository: ${{ github.repository }}
-          number: ${{ github.event.number }}
-          id: deploy-preview
-          message: "A preview of ${{ github.event.after }} is uploaded and can be seen here:\n\n ✨ ${{ env.BASE_URL }} ✨\n\nChanges may take a few minutes to propagate. Since this is a preview of production, content with `draft: true` will not be rendered. The source is here: https://github.com/${{ github.repository }}/tree/gh-pages/${{ env.PR_PATH }}/"
+          script: |
+            // Hidden marker kept from the old comment action, so existing PR comments are updated, not duplicated.
+            const marker = '<!-- deploy-preview: do not delete/edit this line -->';
+            const {owner, repo} = context.repo;
+            const issue_number = context.issue.number;
+            const prPath = process.env.PR_PATH;
+            const sourceUrl = `https://github.com/${owner}/${repo}/tree/gh-pages/${prPath}/`;
+
+            // gh-pages is served at a custom domain; ask the Pages API rather than hardcoding it.
+            let previewUrl;
+            try {
+              const {data} = await github.rest.repos.getPages({owner, repo});
+              previewUrl = `${data.html_url.replace(/\/+$/, '')}/${prPath}/`;
+            } catch (e) {
+              core.warning(`Could not determine the GitHub Pages URL: ${e.message}`);
+            }
+
+            const body = [
+              marker,
+              `A preview of ${context.payload.pull_request.head.sha} is uploaded and can be seen here:`,
+              '',
+              previewUrl ? ` ✨ ${previewUrl} ✨` : 'The preview URL could not be determined.',
+              '',
+              ...(previewUrl ? ['Changes may take a few minutes to propagate. Since this is a preview of production, content with `draft: true` will not be rendered.', ''] : []),
+              `The source is here: ${sourceUrl}`,
+            ].join('\n');
+
+            const comments = await github.paginate(github.rest.issues.listComments, {owner, repo, issue_number});
+            const existing = comments.find(c => c.user?.type === 'Bot' && c.body?.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({owner, repo, comment_id: existing.id, body});
+            } else {
+              await github.rest.issues.createComment({owner, repo, issue_number, body});
+            }
