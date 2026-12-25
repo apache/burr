@@ -2110,6 +2110,61 @@ def test_app_many_steps():
     assert result == {"count": 100}
 
 
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_astep_pre_run_step_receives_processed_inputs(is_async):
+    tracker = CallCaptureTracker()
+    if is_async:
+
+        @action(reads=[], writes=[])
+        async def noop(state: State) -> State:
+            return state
+
+    else:
+
+        @action(reads=[], writes=[])
+        def noop(state: State) -> State:
+            return state
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(noop=noop)
+        .with_entrypoint("noop")
+        .with_hooks(tracker)
+        .with_identifiers(app_id="test-123", partition_key="test")
+        .build()
+    )
+    await app.astep(inputs={"unused": 123})
+    assert dict(tracker.pre_called)["noop"]["inputs"] == {}
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_astep_skips_pre_run_step_when_required_inputs_are_missing(is_async):
+    tracker = CallCaptureTracker()
+    if is_async:
+
+        @action(reads=[], writes=[])
+        async def needs_input(state: State, required: str) -> State:
+            return state
+
+    else:
+
+        @action(reads=[], writes=[])
+        def needs_input(state: State, required: str) -> State:
+            return state
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(needs_input=needs_input)
+        .with_entrypoint("needs_input")
+        .with_hooks(tracker)
+        .with_identifiers(app_id="test-123", partition_key="test")
+        .build()
+    )
+    with pytest.raises(ValueError, match="missing required inputs"):
+        await app.astep()
+    assert tracker.pre_called == []
+
+
 async def test_app_many_a_steps():
     counter_action = base_counter_action_async.with_name("counter_async")
     app = Application(
