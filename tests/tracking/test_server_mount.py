@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 os.environ.setdefault("BURR_SERVE_STATIC", "false")
 
 from burr.tracking.server import run  # noqa: E402
+from burr.tracking.server.backend import LocalBackend  # noqa: E402
 
 
 def test_mount_burr_ui_runs_ui_lifespan(monkeypatch):
@@ -58,3 +59,32 @@ def test_mount_burr_ui_keeps_parent_lifespan(monkeypatch):
         assert client.get("/parent_value").json() == 1
         assert client.get("/burr/ready").status_code == 200
     assert events == ["startup", "shutdown"]
+
+
+class _LifespanRecordingBackend(LocalBackend):
+    def __init__(self, events: list):
+        super().__init__()
+        self.events = events
+
+    async def lifespan(self, app: FastAPI):
+        self.events.append("backend startup")
+        try:
+            yield
+        finally:
+            self.events.append("backend shutdown")
+
+    async def list_projects(self, request: Request):
+        self.events.append("request")
+        return []
+
+
+def test_backend_lifespan_stays_open_until_shutdown(monkeypatch):
+    # The S3 backend's lifespan holds its database connection, so closing it before requests come
+    # in breaks every request
+    events = []
+    monkeypatch.setattr(run, "initialized", False)
+    monkeypatch.setattr(run, "backend", _LifespanRecordingBackend(events))
+    with TestClient(run.create_burr_ui_app(serve_static=False)) as client:
+        assert client.get("/api/v0/projects").status_code == 200
+        assert events == ["backend startup", "request"]
+    assert events == ["backend startup", "request", "backend shutdown"]
