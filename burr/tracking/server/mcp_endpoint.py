@@ -75,6 +75,16 @@ def _user_state(state: dict) -> dict:
     return {k: v for k, v in state.items() if not k.startswith("__")}
 
 
+def _validate_limit(limit: int) -> None:
+    if limit < 1:
+        raise ToolError(f"limit must be a positive integer, got {limit}")
+
+
+def _validate_offset(offset: int) -> None:
+    if offset < 0:
+        raise ToolError(f"offset must be non-negative, got {offset}")
+
+
 def create_mcp_server(
     backend: BackendBase,
     groups: Sequence[str] = ("inspect",),
@@ -164,6 +174,8 @@ def create_mcp_server(
             offset: int = 0,
         ) -> dict[str, Any]:
             """Lists apps (runs) in a project, most recently written first."""
+            _validate_limit(limit)
+            _validate_offset(offset)
             apps, total = await _call(
                 backend.list_apps(
                     _request(ctx), project_id, partition_key, limit=limit, offset=offset
@@ -196,6 +208,7 @@ def create_mcp_server(
 
             Shows the last ``limit`` steps, or ``limit`` steps from sequence_id ``start``.
             """
+            _validate_limit(limit)
             logs = await _logs(ctx, project_id, app_id, partition_key)
             graph = logs.application
             if start is None:
@@ -301,6 +314,7 @@ def create_mcp_server(
 
             Values longer than ``max_chars`` are previewed; pass ``max_chars=None`` for full values.
             """
+            _validate_limit(limit)
             max_chars = _max_chars(max_chars)
             logs = await _logs(ctx, project_id, app_id, partition_key)
             history, missing = [], object()
