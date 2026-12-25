@@ -29,6 +29,22 @@ prior to contributing. Then follow these guidelines:
 #. Make a PR to the main repository
 #. Ping one of the maintainers to review your PR (best way to reach us is via the `slack community <https://join.slack.com/t/hamilton-opensource/shared_invite/zt-1bjs72asx-wcUTgH7q7QX1igiQ5bbdcg>`_)
 
+-------------------------
+Optional agent assistance
+-------------------------
+
+For optional agent assistance, open the relevant skill under ``.agents/skills/``
+from a trusted checkout and ask your agent to follow it from the repository
+root. No plugin install is required.
+
+- `burr-pr-review <.agents/skills/burr-pr-review/SKILL.md>`_ -- review a PR end-to-end and draft feedback.
+- `burr-publish-pr-review <.agents/skills/burr-publish-pr-review/SKILL.md>`_ -- refine and publish a generated review to GitHub.
+
+Codex and Copilot discover the skills in ``.agents/skills/``. Claude Code
+exposes ``/burr-pr-review`` and ``/burr-publish-pr-review`` through Markdown
+links in ``.claude/skills/``. Edit the canonical instructions in
+``.agents/skills/``. No symlinks are required.
+
 -----------------------
 Contribution guidelines
 -----------------------
