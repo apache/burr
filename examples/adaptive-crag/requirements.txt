@@ -17,6 +17,7 @@
 
 burr[start]
 exa_py
+firecrawl-py
 google-generativeai
 instructor
 lancedb

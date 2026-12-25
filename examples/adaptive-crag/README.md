@@ -25,6 +25,10 @@ So if we combine the two, we get a system that can dynamically select the most s
 
 We will use [LanceDB](https://lancedb.github.io/lancedb/) as our vector database and [Exa](https://exa.ai/) as our web search engine.
 
+To use [Firecrawl](https://www.firecrawl.dev/?utm_source=burr&utm_medium=integration) Search for the web search route instead, set `WEB_SEARCH_PROVIDER=firecrawl` and `FIRECRAWL_API_KEY` in your `.env` file. Exa stays the default.
+The results go into the same `exa_search_results` state key, so the graph and transitions don't change.
+With the same key you can also query [Firecrawl Alexandria](https://alexandria.firecrawl.dev/?utm_source=burr&utm_medium=integration) for sources such as research papers.
+
 The possible routes that are guaranteed using `Instructor`:
 1. names of all available `LanceDB` tables.
 2. web_search
