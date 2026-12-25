@@ -695,3 +695,34 @@ def test_local_tracking_client_copy():
     assert copy.project_id == tracking_client.project_id
     assert copy.serde_kwargs == tracking_client.serde_kwargs
     assert copy.storage_dir == tracking_client.storage_dir
+
+
+@pytest.mark.parametrize("partition_key", [None, "user_1"])
+def test_local_backend_list_apps_only_counts_steps_for_the_page(tmp_path, partition_key):
+    from burr.tracking.server.backend import LocalBackend
+
+    for i in range(10):
+        app_dir = tmp_path / "project" / f"app_{i}"
+        app_dir.mkdir(parents=True)
+        metadata = {"partition_key": f"user_{i % 2}"}
+        (app_dir / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+        (app_dir / "log.jsonl").write_text(json.dumps({"sequence_id": i}), encoding="utf-8")
+        os.utime(app_dir, (1_000 + i, 1_000 + i))
+
+    logs_read = []
+
+    class CountingBackend(LocalBackend):
+        async def get_number_of_steps(self, file_path: str) -> int:
+            logs_read.append(file_path)
+            return await super().get_number_of_steps(file_path)
+
+    backend = CountingBackend(str(tmp_path))
+    apps, total = asyncio.run(
+        backend.list_apps(None, "project", partition_key=partition_key, limit=2, offset=1)
+    )
+
+    expected = [8, 7] if partition_key is None else [7, 5]
+    assert [app.app_id for app in apps] == [f"app_{i}" for i in expected]
+    assert [app.num_steps for app in apps] == [i + 1 for i in expected]
+    assert total == (10 if partition_key is None else 5)
+    assert len(logs_read) == 2
