@@ -173,6 +173,39 @@ def test_graph_builder_get_next_node():
     assert graph.get_next_node(None, State({"count": 0}), entrypoint="counter").name == "counter"
 
 
+@pytest.mark.parametrize(
+    "count, next_action, expected_messages",
+    [
+        (0, "counter", ["Transition counter -> counter, condition 'count < 10': True"]),
+        (
+            10,
+            "result",
+            [
+                "Transition counter -> counter, condition 'count < 10': False",
+                "Transition counter -> result, condition 'default': True",
+            ],
+        ),
+    ],
+)
+def test_graph_get_next_node_logs_evaluated_transitions(
+    count, next_action, expected_messages, caplog
+):
+    graph = (
+        GraphBuilder()
+        .with_actions(counter=base_counter_action, result=Result("count"))
+        .with_transitions(
+            ("counter", "counter", Condition.expr("count < 10")), ("counter", "result")
+        )
+        .build()
+    )
+
+    with caplog.at_level("DEBUG", logger="burr.core.graph"):
+        selected = graph.get_next_node("counter", State({"count": count}), "counter")
+
+    assert selected.name == next_action
+    assert caplog.messages == expected_messages
+
+
 def test_graph_validate_valid():
     graph = (
         GraphBuilder()
