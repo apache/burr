@@ -973,8 +973,6 @@ class Application(Generic[ApplicationStateType]):
     @_call_execute_method_pre_post(ExecuteMethod.step)
     def step(self, inputs: Optional[Dict[str, Any]] = None) -> Optional[Tuple[Action, dict, State]]:
         """Performs a single step, advancing the state machine along.
-        This returns a tuple of the action that was run, the result of running
-        the action, and the new state.
 
         Use this if you just want to do something with the state and not rely on generators.
         E.G. press forward/backwards, human in the loop, etc... Odds are this is not
@@ -982,7 +980,7 @@ class Application(Generic[ApplicationStateType]):
         results along the way), or run() (if you just want the final state/results).
 
         :param inputs: Inputs to the action -- this is if this action requires an input that is passed in from the outside world
-        :return: Tuple[Function, dict, State] -- the function that was just ran, the result of running it, and the new state
+        :return: A tuple of ``(action, result, state)``, or ``None`` if there is no next action.
         """
         # we need to increment the sequence before we start computing
         # that way if we're replaying from state, we don't get stuck
@@ -1138,7 +1136,7 @@ class Application(Generic[ApplicationStateType]):
         :param inputs: Inputs to the action -- this is if this action
             requires an input that is passed in from the outside world
 
-        :return: Tuple[Function, dict, State] -- the action that was just ran, the result of running it, and the new state
+        :return: A tuple of ``(action, result, state)``, or ``None`` if there is no next action.
         """
         self._increment_sequence_id()
         out = await self._astep(inputs=inputs, _run_hooks=True)
