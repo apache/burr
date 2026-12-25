@@ -3578,6 +3578,32 @@ async def test_astream_result_halt_after_run_through_non_streaming():
     )
 
 
+async def test_astream_result_non_streaming_failure_does_not_call_post_end_stream():
+    action_tracker = CallCaptureTracker()
+    stream_event_tracker = StreamEventCaptureTrackerAsync()
+    sync_stream_event_tracker = StreamEventCaptureTracker()
+
+    @action(reads=[], writes=[])
+    async def fail(state: State) -> State:
+        raise ValueError("original failure")
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(fail=fail)
+        .with_entrypoint("fail")
+        .with_hooks(action_tracker, stream_event_tracker, sync_stream_event_tracker)
+        .with_identifiers(app_id="test-123", partition_key="test")
+        .build()
+    )
+    with pytest.raises(ValueError, match="original failure"):
+        await app.astream_result(halt_after=["fail"])
+    assert len(action_tracker.pre_called) == 1
+    assert len(action_tracker.post_called) == 1
+    assert stream_event_tracker.pre_start_stream_calls == []
+    assert stream_event_tracker.post_end_stream_calls == []
+    assert sync_stream_event_tracker.post_end_stream_calls == []
+
+
 def test_stream_result_halt_after_run_through_final_non_streaming():
     """Tests that we can pass through non-streaming results when streaming is called"""
     action_tracker = CallCaptureTracker()
