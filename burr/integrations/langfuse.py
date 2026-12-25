@@ -53,7 +53,7 @@ except ImportError:
     is_default_export_span = None
 
 from burr.core import Action, State, serde
-from burr.integrations.opentelemetry import OpenTelemetryBridge
+from burr.integrations.opentelemetry import TAG_ATTRIBUTE_PREFIX, OpenTelemetryBridge
 from burr.lifecycle.base import ExecuteMethod
 from burr.visibility import ActionSpan
 
@@ -69,6 +69,9 @@ _LANGFUSE_USER_ID = "langfuse.user.id"
 # Langfuse v3 uses the OpenTelemetry semantic convention attribute names.
 _LANGFUSE_V3_SESSION_ID = "session.id"
 _LANGFUSE_V3_USER_ID = "user.id"
+_LANGFUSE_TRACE_TAGS = "langfuse.trace.tags"
+# Langfuse drops a propagated attribute value longer than this
+_LANGFUSE_MAX_PROPAGATED_LENGTH = 200
 
 # Attribute namespaces we pass through unprefixed so users can deliberately log Langfuse-mapped or GenAI semantic convention attributes.
 _PASSTHROUGH_ATTRIBUTE_PREFIXES = ("langfuse.", "gen_ai.")
@@ -261,11 +264,41 @@ class LangfuseBridge(OpenTelemetryBridge):
             span.set_attribute(_LANGFUSE_USER_ID, user_id)
             span.set_attribute(_LANGFUSE_V3_USER_ID, user_id)
 
-    def _enter_trace_attribute_context(self, app_id: str, partition_key: Optional[str]) -> None:
+    @staticmethod
+    def _trace_tags(tags: Optional[Dict[str, str]]) -> List[str]:
+        """Burr's tags as Langfuse trace tags (``name:value``). Langfuse drops a value over 200
+        characters, so those are left out with a warning. Every tag is still on the root span as a
+        ``burr.app.tag.<name>`` attribute."""
+        out = []
+        for name, value in (tags or {}).items():
+            tag = f"{name}:{value}"
+            if len(tag) > _LANGFUSE_MAX_PROPAGATED_LENGTH:
+                logger.warning(
+                    f"Not sending tag {name!r} to Langfuse as a trace tag: as {name}:<value> it is "
+                    f"{len(tag)} characters, and Langfuse drops ones over "
+                    f"{_LANGFUSE_MAX_PROPAGATED_LENGTH}."
+                )
+                continue
+            out.append(tag)
+        return out
+
+    def _enter_trace_attribute_context(
+        self, app_id: str, partition_key: Optional[str], tags: Optional[Dict[str, str]]
+    ) -> None:
         if propagate_attributes is None:  # langfuse < 3.9
             return
         session_id, user_id = self._trace_attributes(app_id, partition_key)
-        propagation_context = propagate_attributes(session_id=session_id, user_id=user_id)
+        tag_attributes = (
+            {
+                "tags": self._trace_tags(tags),
+                "metadata": {TAG_ATTRIBUTE_PREFIX + name: value for name, value in tags.items()},
+            }
+            if tags
+            else {}
+        )
+        propagation_context = propagate_attributes(
+            session_id=session_id, user_id=user_id, **tag_attributes
+        )
         propagation_context.__enter__()
         stack = (self._propagation_context_stack.get() or [])[:]
         stack.append(propagation_context)
@@ -289,12 +322,15 @@ class LangfuseBridge(OpenTelemetryBridge):
         partition_key: str,
         state: "State",
         method: ExecuteMethod,
+        tags: Optional[Dict[str, str]] = None,
         **future_kwargs: Any,
     ):
-        super().pre_run_execute_call(method=method, **future_kwargs)
+        super().pre_run_execute_call(method=method, tags=tags, **future_kwargs)
         span = get_current_span()
         # trace-level attributes must be present on the root span
         self._set_trace_attributes(span, app_id, partition_key)
+        if tags:
+            span.set_attribute(_LANGFUSE_TRACE_TAGS, self._trace_tags(tags))
         span.set_attribute(_LANGFUSE_OBSERVATION_METADATA_PREFIX + "burr.app_id", app_id)
         if partition_key is not None:
             span.set_attribute(
@@ -306,7 +342,7 @@ class LangfuseBridge(OpenTelemetryBridge):
             )
         # Langfuse's propagation context copies session/user attributes to all child
         # spans, including spans emitted by third-party OpenTelemetry instrumentation.
-        self._enter_trace_attribute_context(app_id, partition_key)
+        self._enter_trace_attribute_context(app_id, partition_key, tags)
 
     def post_run_execute_call(
         self,

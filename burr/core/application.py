@@ -37,6 +37,7 @@ from typing import (
     Generic,
     List,
     Literal,
+    Mapping,
     Optional,
     Set,
     Tuple,
@@ -85,6 +86,12 @@ logger = logging.getLogger(__name__)
 
 PRIOR_STEP = "__PRIOR_STEP"
 SEQUENCE_ID = "__SEQUENCE_ID"
+
+# Bounds on application tags (see ApplicationBuilder.with_tags). The tracking server returns every
+# app's tags in each listing, and the UI puts tag filters in the URL, so keep them small.
+MAX_TAGS = 64
+MAX_TAG_NAME_LENGTH = 128
+MAX_TAG_VALUE_LENGTH = 512
 
 StateType = TypeVar("StateType")
 StateTypeToSet = TypeVar("StateTypeToSet")
@@ -700,6 +707,8 @@ class ApplicationContext(AbstractContextManager, ApplicationIdentifiers):
     state_initializer: Optional[BaseStateLoader]
     state_persister: Optional[BaseStateSaver]
     action_name: Optional[str]  # Store just the action name
+    # The application's tags (see ApplicationBuilder.with_tags), so sub-applications can inherit them
+    tags: Dict[str, str] = dataclasses.field(default_factory=dict)
 
     @staticmethod
     def get() -> Optional["ApplicationContext"]:
@@ -751,10 +760,12 @@ class _call_execute_method_pre_post:
             _run_call_var.set({**_run_call_var.get({}), **{app.uid: self.method}})
             app._adapter_set.call_all_lifecycle_hooks_sync(
                 "pre_run_execute_call",
+                copy_per_hook=("tags",),
                 app_id=app._uid,
                 partition_key=app._partition_key,
                 state=app.state,
                 method=self.method,
+                **app._tag_kwargs(),
             )
         return should_run_hooks
 
@@ -778,10 +789,12 @@ class _call_execute_method_pre_post:
             _run_call_var.set({**_run_call_var.get({}), **{app.uid: self.method}})
             await app._adapter_set.call_all_lifecycle_hooks_sync_and_async(
                 "pre_run_execute_call",
+                copy_per_hook=("tags",),
                 app_id=app._uid,
                 partition_key=app._partition_key,
                 state=app.state,
                 method=self.method,
+                **app._tag_kwargs(),
             )
         return should_run_hooks
 
@@ -907,6 +920,7 @@ class Application(Generic[ApplicationStateType]):
         parallel_executor_factory: Optional[Executor] = None,
         state_persister: Union[BaseStateSaver, LifecycleAdapter, None] = None,
         state_initializer: Union[BaseStateLoader, LifecycleAdapter, None] = None,
+        tags: Optional[Dict[str, str]] = None,
     ):
         """Instantiates an Application. This is an internal API -- use the builder!
 
@@ -920,6 +934,7 @@ class Application(Generic[ApplicationStateType]):
             So if this starts at 0, the first one you will see will be 1.
         :param adapter_set: Set of lifecycle adapters
         :param builder: Builder that created this application
+        :param tags: Tags of the application, see :py:meth:`ApplicationBuilder.with_tags`
         """
         self._partition_key = partition_key
         self._uid = uid
@@ -958,14 +973,17 @@ class Application(Generic[ApplicationStateType]):
         self._spawning_parent_pointer = spawning_parent_pointer
         self._state_initializer = state_initializer
         self._state_persister = state_persister
+        self._tags = dict(tags) if tags is not None else {}
         self._adapter_set.call_all_lifecycle_hooks_sync(
             "post_application_create",
+            copy_per_hook=("tags",),
             state=self._state,
             application_graph=self._public_facing_graph,
             app_id=self._uid,
             partition_key=self._partition_key,
             parent_pointer=fork_parent_pointer,
             spawning_parent_pointer=spawning_parent_pointer,
+            **self._tag_kwargs(),
         )
 
     # @telemetry.capture_function_usage # todo -- capture usage when we break this up into one that isn't called internally
@@ -1002,6 +1020,7 @@ class Application(Generic[ApplicationStateType]):
             state_initializer=self._state_initializer,
             state_persister=self._state_persister,
             action_name=action.name if action else None,  # Pass just the action name
+            tags=dict(self._tags),
         )
 
     def _step(
@@ -1019,12 +1038,14 @@ class Application(Generic[ApplicationStateType]):
             if _run_hooks:
                 self._adapter_set.call_all_lifecycle_hooks_sync(
                     "pre_run_step",
+                    copy_per_hook=("tags",),
                     action=next_action,
                     state=self._state,
                     inputs=action_inputs,
                     sequence_id=self.sequence_id,
                     app_id=self._uid,
                     partition_key=self._partition_key,
+                    **self._tag_kwargs(),
                 )
             exc = None
             result = None
@@ -1155,12 +1176,14 @@ class Application(Generic[ApplicationStateType]):
             if _run_hooks:
                 await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
                     "pre_run_step",
+                    copy_per_hook=("tags",),
                     action=next_action,
                     state=self._state,
                     inputs=inputs,
                     sequence_id=self.sequence_id,
                     app_id=self._uid,
                     partition_key=self._partition_key,
+                    **self._tag_kwargs(),
                 )
             exc = None
             result = None
@@ -1590,12 +1613,14 @@ class Application(Generic[ApplicationStateType]):
             self._increment_sequence_id()
             self._adapter_set.call_all_lifecycle_hooks_sync(
                 "pre_run_step",
+                copy_per_hook=("tags",),
                 action=next_action,
                 state=self._state,
                 inputs=inputs,
                 sequence_id=self.sequence_id,
                 app_id=self._uid,
                 partition_key=self._partition_key,
+                **self._tag_kwargs(),
             )
         except Exception as e:
             call_execute_method_wrapper.call_post(self, e)
@@ -1848,12 +1873,14 @@ class Application(Generic[ApplicationStateType]):
             self._increment_sequence_id()
             await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
                 "pre_run_step",
+                copy_per_hook=("tags",),
                 action=next_action,
                 state=self._state,
                 inputs=inputs,
                 sequence_id=self.sequence_id,
                 app_id=self._uid,
                 partition_key=self._partition_key,
+                **self._tag_kwargs(),
             )
         except Exception as e:
             await call_execute_method_wrapper.acall_post(self, e)
@@ -2159,6 +2186,21 @@ class Application(Generic[ApplicationStateType]):
         """
         return self._spawning_parent_pointer
 
+    def _tag_kwargs(self) -> Dict[str, Dict[str, str]]:
+        """Keyword arguments that pass the tags to a lifecycle hook. They're only passed when the
+        application has tags, so hooks written before tags existed that list their arguments
+        (rather than taking ``**future_kwargs``) keep working for untagged applications. Pass
+        ``copy_per_hook=("tags",)`` with them, so one hook can't change what another sees."""
+        return {"tags": dict(self._tags)} if self._tags else {}
+
+    @property
+    def tags(self) -> Dict[str, str]:
+        """Gives the tags of the application, set with :py:meth:`ApplicationBuilder.with_tags`.
+
+        :return: A copy of the tags.
+        """
+        return dict(self._tags)
+
     @property
     def graph(self) -> ApplicationGraph:
         """Application graph object -- if you want to inspect, visualize, etc..
@@ -2302,6 +2344,7 @@ class ApplicationBuilder(Generic[StateType]):
         self.typing_system = None
         self.parallel_executor_factory = None
         self.state_persister = None
+        self.tags: Dict[str, str] = {}
         self._is_async: bool = False
 
     def with_identifiers(
@@ -2322,6 +2365,65 @@ class ApplicationBuilder(Generic[StateType]):
             self.partition_key = partition_key
         if sequence_id is not None:
             self.sequence_id = sequence_id
+        return self
+
+    def with_tags(self, tags: Dict[str, str]) -> "ApplicationBuilder[StateType]":
+        """Tags the application, for example with ``{"env": "prod", "prompt": "v3"}``. Trackers
+        store the tags with the application, and the Burr UI and its MCP endpoint can filter
+        applications by them (see :ref:`tracking-tags`). Calling this more than once merges the
+        tags, and a later value for a key wins. These tag the whole application, unlike action
+        tags (``@action(..., tags=[...])``), which group actions within its graph.
+
+        Stored tags are only ever added to. If you resume an application with a different value for
+        a tag, the tracker keeps both, and the application then has both values for that name.
+
+        :param tags: Tag names and values. Both are strings. A name is not empty and has no ``:`` or
+            ``*``, and a value has no ``*`` (filters are written ``name:value``, ``name:*`` or
+            ``name:prefix*``). An application has at most ``MAX_TAGS`` (64) tags per build, with
+            names of at most 128 and values of at most 512 characters.
+        :return: The application builder for future chaining.
+        """
+        if not isinstance(tags, Mapping):
+            raise ValueError(
+                BASE_ERROR_MESSAGE
+                + f"Tags must be a dictionary of names to values, got {type(tags).__name__}."
+            )
+        for name, value in tags.items():
+            if not isinstance(name, str) or not isinstance(value, str):
+                raise ValueError(
+                    BASE_ERROR_MESSAGE
+                    + f"Tag names and values must be strings, got {name!r}: {value!r}."
+                )
+            if name == "" or ":" in name or "*" in name:
+                raise ValueError(
+                    BASE_ERROR_MESSAGE
+                    + f"Tag names must not be empty or contain ':' or '*', got {name!r}."
+                )
+            if "*" in value:
+                raise ValueError(
+                    BASE_ERROR_MESSAGE
+                    + f"Tag values must not contain '*' (it's used for wildcards in tag filters), "
+                    f"got {value!r} for tag {name!r}."
+                )
+            if len(name) > MAX_TAG_NAME_LENGTH:
+                raise ValueError(
+                    BASE_ERROR_MESSAGE
+                    + f"Tag names must be at most {MAX_TAG_NAME_LENGTH} characters, "
+                    f"got one of {len(name)}: {name[:40]!r}..."
+                )
+            if len(value) > MAX_TAG_VALUE_LENGTH:
+                raise ValueError(
+                    BASE_ERROR_MESSAGE
+                    + f"Tag values must be at most {MAX_TAG_VALUE_LENGTH} characters, "
+                    f"got one of {len(value)} for tag {name!r}."
+                )
+        merged = {**self.tags, **tags}
+        if len(merged) > MAX_TAGS:
+            raise ValueError(
+                BASE_ERROR_MESSAGE
+                + f"An application can have at most {MAX_TAGS} tags, got {len(merged)}."
+            )
+        self.tags = merged
         return self
 
     def with_typing(
@@ -2879,6 +2981,7 @@ class ApplicationBuilder(Generic[StateType]):
             parallel_executor_factory=self.parallel_executor_factory,
             state_persister=self.state_persister,
             state_initializer=self.state_initializer,
+            tags=self.tags,
         )
 
     def build(self, validate: bool = False) -> Application[StateType]:

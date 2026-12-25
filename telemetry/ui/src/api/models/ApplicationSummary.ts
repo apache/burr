@@ -28,7 +28,7 @@ export type ApplicationSummary = {
   first_written: string;
   last_written: string;
   num_steps: number;
-  tags: Record<string, string>;
+  tags: Record<string, Array<string>>;
   parent_pointer?: PointerModel | null;
   spawning_parent_pointer?: PointerModel | null;
 };

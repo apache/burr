@@ -96,7 +96,7 @@ jobs:
 
       - name: Run S3 tracking server tests
         run: |
-          python -m pytest tests/tracking/test_bip0042_s3_buffering.py -v
+          python -m pytest tests/tracking/test_bip0042_s3_buffering.py tests/tracking/test_s3_backend_tags.py -v
 
   test-bedrock:
     runs-on: ubuntu-latest
