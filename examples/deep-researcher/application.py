@@ -130,7 +130,7 @@ def web_research(state: State) -> State:
     Returns:
         State: The updated state with gathered sources, research loop count, and web research results.
     """
-    search_results = utils.tavily_search(
+    search_results = utils.web_search(
         state["search_query"], include_raw_content=True, max_results=1
     )
     search_str = utils.deduplicate_and_format_sources(

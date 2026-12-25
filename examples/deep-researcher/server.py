@@ -103,8 +103,8 @@ def create_new_application(project_id: str, app_id: str) -> str:
 def validate_environment() -> Optional[str]:
     """Validate the environment"""
     has_openai_api_key = "OPENAI_API_KEY" in os.environ
-    has_tavily_api_key = "TAVILY_API_KEY" in os.environ
-    if has_openai_api_key and has_tavily_api_key:
+    search_provider_error = deep_researcher_application.utils.validate_search_provider_environment()
+    if has_openai_api_key and search_provider_error is None:
         return
     message = ""
     openai_api_message = """
@@ -112,15 +112,10 @@ def validate_environment() -> Optional[str]:
         by setting the environment variable `OPENAI_API_KEY` to your key.
         You can get a key at https://platform.openai.com.
     """
-    tavily_api_message = """
-        You have not set an API key for [Tavily Search](https://tavily.com). Do this
-        by setting the environment variable `TAVILY_API_KEY` to your key.
-        You can get a key at https://app.tavily.com/home.
-    """
     if not has_openai_api_key:
         message = message + openai_api_message
-    if not has_tavily_api_key:
-        message = message + tavily_api_message
+    if search_provider_error:
+        message = message + f"\n        {search_provider_error}\n"
     return message
 
 
