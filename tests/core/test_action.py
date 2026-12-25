@@ -16,6 +16,7 @@
 # under the License.
 
 import asyncio
+import inspect
 from typing import AsyncGenerator, Generator, Optional, Tuple, cast
 
 import pytest
@@ -1482,3 +1483,52 @@ class TestTypeEraser:
         from burr.core import type_eraser as te
 
         assert te is type_eraser
+
+
+def test_class_based_action_source_is_read_once(monkeypatch):
+    class SourceAction(Action):
+        @property
+        def reads(self) -> list[str]:
+            return []
+
+        @property
+        def writes(self) -> list[str]:
+            return []
+
+        def run(self, state: State) -> dict:
+            return {}
+
+        def update(self, result: dict, state: State) -> State:
+            return state
+
+    calls = []
+    getsource = inspect.getsource
+    monkeypatch.setattr(inspect, "getsource", lambda obj: calls.append(obj) or getsource(obj))
+
+    sources = [SourceAction().with_name(f"action_{i}").get_source() for i in range(3)]
+
+    assert sources == [getsource(SourceAction)] * 3
+    assert calls == [SourceAction]
+
+
+def test_class_based_action_source_with_unhashable_class():
+    class EqualityMeta(type(Action)):
+        def __eq__(cls, other):
+            return cls is other
+
+    class UnhashableAction(Action, metaclass=EqualityMeta):
+        @property
+        def reads(self) -> list[str]:
+            return []
+
+        @property
+        def writes(self) -> list[str]:
+            return []
+
+        def run(self, state: State) -> dict:
+            return {}
+
+        def update(self, result: dict, state: State) -> State:
+            return state
+
+    assert UnhashableAction().get_source() == inspect.getsource(UnhashableAction)
