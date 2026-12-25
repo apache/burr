@@ -348,6 +348,8 @@ class BedrockStreamingAction(_BedrockBase, StreamingAction):
             raise
 
         text_parts: list[str] = []
+        usage: dict = {}
+        stop_reason: Optional[str] = None
         stream = response.get("stream", [])
         for event in stream:
             if "contentBlockDelta" in event:
@@ -355,9 +357,13 @@ class BedrockStreamingAction(_BedrockBase, StreamingAction):
                 text_parts.append(chunk)
                 full_response = "".join(text_parts)
                 yield {"chunk": chunk, "response": full_response}
+            elif "messageStop" in event:
+                stop_reason = event["messageStop"].get("stopReason")
+            elif "metadata" in event:
+                usage = event["metadata"].get("usage", {})
 
         full_text = "".join(text_parts)
-        payload = _model_result_for_writes(full_text, {}, None, self._bedrock.writes)
+        payload = _model_result_for_writes(full_text, usage, stop_reason, self._bedrock.writes)
         yield {"chunk": "", "complete": True, **payload}
 
     def update(self, result: dict, state: State) -> State:
