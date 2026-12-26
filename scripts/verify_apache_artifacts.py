@@ -1002,6 +1002,14 @@ def verify_reproducible_build(
             f"expected exactly one release sdist, found {len(release_artifacts['sdist'])}",
         )
         return False
+    # A release has one universal wheel; multiple recognized wheels would mean
+    # multiple versions in one folder, which cannot match a single-version rebuild.
+    if len(release_artifacts["wheel"]) > 1:
+        summary.fail(
+            "Release wheel",
+            f"expected at most one release wheel, found {len(release_artifacts['wheel'])}",
+        )
+        return False
 
     if shutil.which("flit") is None:
         summary.fail("Reproducible rebuild", "flit is required to rebuild release artifacts")

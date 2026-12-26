@@ -688,8 +688,10 @@ def test_verify_reproducible_build_accepts_normal_source_and_sdist(tmp_path, mon
     assert {result.status for result in summary.results} == {verify.PASS}
 
 
-def test_verify_reproducible_build_compares_multiple_wheels(tmp_path, monkeypatch):
-    """Compatibility: multiple valid wheels keep the existing per-name comparison."""
+def test_verify_reproducible_build_rejects_multiple_release_wheels_before_build(
+    tmp_path, monkeypatch
+):
+    """Regression: two recognized release wheels are ambiguous input, rejected before rebuild."""
     artifacts, _, rebuilt, _ = _sdist_fixture(tmp_path, with_source=True)
     for version in ("0.41.0", "0.42.0"):
         wheel = artifacts / f"apache_burr-{version}-py3-none-any.whl"
@@ -702,15 +704,54 @@ def test_verify_reproducible_build_compares_multiple_wheels(tmp_path, monkeypatc
         )
         shutil.copy2(wheel, rebuilt / wheel.name)
 
-    monkeypatch.setattr(verify, "_build_reproducible_artifacts", _stub_copy_build(rebuilt))
+    monkeypatch.setattr(verify, "_build_reproducible_artifacts", _unexpected_build)
     monkeypatch.setattr(verify.shutil, "which", lambda _: "/usr/bin/flit")
     summary = verify.VerificationSummary()
 
-    assert verify.verify_reproducible_build(str(artifacts), summary) is True
+    assert verify.verify_reproducible_build(str(artifacts), summary) is False
+    assert summary.ok is False
+    assert any(
+        result.name == "Release wheel"
+        and result.status == verify.FAIL
+        and "expected at most one release wheel, found 2" in result.details
+        for result in summary.results
+    )
+
+
+@pytest.mark.parametrize("kind", ["count", "missing_name", "content"])
+def test_compare_rebuilt_artifacts_wheel_mismatch(tmp_path, kind):
+    """Coverage replacement: single-wheel count, basename and content mismatches still fail."""
+    artifacts, _, rebuilt, _ = _sdist_fixture(tmp_path, with_source=False)
+    wheel = artifacts / "apache_burr-0.41.0-py3-none-any.whl"
+    content = {
+        "apache_burr-0.41.0.dist-info/METADATA": b"Metadata-Version: 2.4\n",
+        "apache_burr-0.41.0.dist-info/WHEEL": b"Wheel-Version: 1.0\n",
+    }
+    _write_wheel(wheel, content)
+    if kind == "missing_name":
+        other = rebuilt / "apache_burr-0.42.0-py3-none-any.whl"
+    else:
+        other = rebuilt / wheel.name
+    if kind != "count":
+        payload = dict(content)
+        if kind == "content":
+            payload["apache_burr-0.41.0.dist-info/METADATA"] = b"Metadata-Version: 2.5\n"
+        _write_wheel(other, payload)
+
+    summary = verify.VerificationSummary()
     assert (
-        sum(
-            result.name.startswith("Rebuilt wheel contents:") and result.status == verify.PASS
-            for result in summary.results
+        verify._compare_rebuilt_artifacts(
+            str(artifacts), str(rebuilt), verify._release_artifact_map(str(artifacts)), summary
         )
-        == 2
+        is False
+    )
+    assert summary.ok is False
+    assert any(
+        result.status == verify.FAIL
+        and (
+            "expected 1 wheel(s)" in result.details
+            or "matching rebuilt wheel not found" in result.details
+            or "file(s) differ" in result.details
+        )
+        for result in summary.results
     )
