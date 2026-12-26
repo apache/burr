@@ -1076,6 +1076,52 @@ async def test_map_reduce_action_mixed_async_sources(async_actions):
     assert sorted(calls) == ["actions", "states"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("async_reducer", [False, True])
+async def test_map_reduce_action_two_actions_sync_state_factory(async_reducer):
+    state_calls = []
+    actions = [
+        simple_single_fn_subgraph.bind(identifying_number=1000),
+        simple_single_fn_subgraph.bind(identifying_number=2000),
+    ]
+
+    def states(state, context, inputs):
+        state_calls.append("states")
+        # return a fresh generator on every call, since a synchronous reducer
+        # asks for the states once per action
+        return (
+            state.update(input_number=input_number, number_to_add=10)
+            for input_number in [100, 200, 300]
+        )
+
+    def reduce(state, items):
+        return state.update(outputs=[item["output_number"] for item in items])
+
+    async def areduce(state, items):
+        return state.update(outputs=[item["output_number"] async for item in items])
+
+    action = map_reduce_action(
+        action=actions,
+        state=states,
+        reducer=areduce if async_reducer else reduce,
+        reads=[],
+        writes=["outputs"],
+        inputs=[],
+    )
+
+    if async_reducer:
+        app = await ApplicationBuilder().with_actions(map=action).with_entrypoint("map").abuild()
+        _, _, state = await app.arun(halt_after=["map"])
+    else:
+        app = ApplicationBuilder().with_actions(map=action).with_entrypoint("map").build()
+        _, _, state = app.run(halt_after=["map"])
+
+    assert state["outputs"] == [1111, 1211, 1311, 2111, 2211, 2311]
+    # a synchronous reducer calls the state factory once per action,
+    # an async reducer calls it once and reuses the realized states
+    assert len(state_calls) == (1 if async_reducer else 2)
+
+
 class DummyTracker(SyncTrackingClient):
     def __init__(self, parent: Optional["DummyTracker"] = None):
         self.parent = parent
