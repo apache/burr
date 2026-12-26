@@ -257,6 +257,35 @@ async def test_server_side_limit_cannot_be_raised(backend):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("max_chars_limit", [None, 100])
+async def test_negative_max_chars_is_rejected(backend, max_chars_limit):
+    ids = {"project_id": PROJECT, "app_id": "conv-refused", "sequence_id": 2}
+    async with Client(create_mcp_server(backend, max_chars_limit=max_chars_limit)) as client:
+        assert "max_chars must be non-negative" in await _error(
+            client, "get_step", **ids, keys=["answer"], max_chars=-1
+        )
+        assert "max_chars must be non-negative" in await _error(
+            client,
+            "diff_state",
+            project_id=PROJECT,
+            app_id="conv-refused",
+            from_sequence_id=1,
+            to_sequence_id=2,
+            max_chars=-5,
+        )
+        assert "max_chars must be non-negative" in await _error(
+            client, "key_history", project_id=PROJECT, app_id="conv-refused", key="answer", max_chars=-1
+        )
+
+
+def test_clip_rejects_negative_max_chars():
+    from burr.tracking.server.mcp_endpoint import _clip
+
+    with pytest.raises(ValueError, match="max_chars must be non-negative"):
+        _clip("hello", -1)
+
+
+@pytest.mark.asyncio
 async def test_missing_apps_and_steps_are_tool_errors(backend):
     async with Client(create_mcp_server(backend)) as client:
         # The backend's HTTP error comes back as a tool error with the same message
