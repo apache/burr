@@ -345,6 +345,23 @@ def test_evaluate_transitions_no_match():
     assert graph.get_next_node("start", State({"count": 3}), "start") is None
 
 
+@pytest.mark.parametrize("make_condition", [Condition.expr, Condition.safe_expr])
+def test_evaluate_transitions_predicate_named_default_is_not_default(make_condition):
+    # A predicate whose expression happens to be "default" reads a state key
+    # named "default"; it is not the built-in unconditional fallback.
+    graph = (
+        GraphBuilder()
+        .with_actions(start=base_counter_action, big=Result("count"))
+        .with_transitions(("start", "big", make_condition("default")))
+        .build()
+    )
+    (evaluation,) = graph.evaluate_transitions("start", State({"count": 1, "default": False}))
+    assert evaluation.condition == "default"
+    assert evaluation.result is False
+    assert evaluation.selected is False
+    assert evaluation.is_default is False
+
+
 def test_evaluate_transitions_no_outgoing_and_unknown_action():
     graph = _routing_graph()
     assert graph.evaluate_transitions("small", State({"count": 1})) == []

@@ -250,7 +250,7 @@ class Graph:
                     condition=condition.name,
                     result=result,
                     selected=selected,
-                    is_default=condition.name == "default",
+                    is_default=condition is default,
                 )
             )
         return evaluations
