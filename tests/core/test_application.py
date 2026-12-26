@@ -5136,3 +5136,40 @@ def test_initialize_from_applies_override_state_values():
     app = builder.build()
 
     assert app.state["x"] == 100
+
+
+def test_evaluate_transitions_application():
+    @action(reads=["count"], writes=["count"])
+    def counter(state: State) -> State:
+        return state.update(count=state["count"] + 1)
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(counter=counter, result=Result("count"))
+        .with_transitions(
+            ("counter", "counter", Condition.expr("count < 3")),
+            ("counter", "result"),
+        )
+        .with_entrypoint("counter")
+        .with_state(count=0)
+        .build()
+    )
+    # Before the first step there is no prior action to evaluate from
+    assert app.evaluate_transitions() == []
+    # ...unless the action is named explicitly, with a hypothetical state
+    evaluations = app.evaluate_transitions(state=State({"count": 5}), from_action="counter")
+    assert [(e.to_action, e.result, e.selected) for e in evaluations] == [
+        ("counter", False, False),
+        ("result", True, True),
+    ]
+
+    app.step()
+    state_before = app.state.get_all()
+    evaluations = app.evaluate_transitions()
+    assert [(e.from_action, e.to_action, e.result, e.selected) for e in evaluations] == [
+        ("counter", "counter", True, True),
+        ("counter", "result", True, False),
+    ]
+    # Evaluating does not mutate state or advance the application
+    assert app.state.get_all() == state_before
+    assert app.get_next_action().name == "counter"

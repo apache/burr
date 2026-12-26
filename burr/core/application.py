@@ -61,7 +61,7 @@ from burr.core.action import (
     StreamingAction,
     StreamingResultContainer,
 )
-from burr.core.graph import Graph, GraphBuilder
+from burr.core.graph import Graph, GraphBuilder, TransitionEvaluation
 from burr.core.persistence import (
     AsyncBaseStateLoader,
     AsyncBaseStateSaver,
@@ -2114,6 +2114,45 @@ class Application(Generic[ApplicationStateType]):
 
     def get_next_action(self) -> Optional[Action]:
         return self._graph.get_next_node(self._state.get(PRIOR_STEP), self._state, self.entrypoint)
+
+    def evaluate_transitions(
+        self,
+        state: Optional[State[ApplicationStateType]] = None,
+        from_action: Optional[str] = None,
+    ) -> List[TransitionEvaluation]:
+        """Evaluates the outgoing transitions of an action against a state.
+
+        Use this to test and verify edge conditions -- for example, to check
+        that an ``expr`` routes where you expect for a given state -- without
+        running the application. Each result reports the condition, whether
+        it evaluated to ``True``, and which transition would be selected
+        (the first matching one, including the default fallback). If no
+        transition matches, none is marked ``selected`` and the application
+        would halt after ``from_action``.
+
+        This does not mutate the application's state or advance it.
+
+        .. code-block:: python
+
+            for evaluation in app.evaluate_transitions():
+                print(evaluation.condition, evaluation.result, evaluation.selected)
+
+        :param state: State to evaluate against. Defaults to the
+            application's current state; pass a hypothetical state to test
+            routing without running anything.
+        :param from_action: Action whose outgoing transitions to evaluate.
+            Defaults to the last action the application ran (the prior
+            step). Before the first step there is no prior action, so this
+            returns an empty list unless ``from_action`` is given.
+        :return: One evaluation per outgoing transition, in declaration
+            order.
+        """
+        state_to_evaluate = self._state if state is None else state
+        if from_action is None:
+            from_action = state_to_evaluate.get(PRIOR_STEP, self._state.get(PRIOR_STEP))
+        if from_action is None:
+            return []
+        return self._graph.evaluate_transitions(from_action, state_to_evaluate)
 
     def update_state(self, new_state: State[ApplicationStateType]):
         """Updates state -- this is meant to be called if you need to do
