@@ -139,9 +139,9 @@ def test_visualize_none_attr_keeps_defaults(graph):
 
 
 def test_visualize_format_suffix_mismatch_warns_and_syncs(graph, tmp_path, caplog, monkeypatch):
-    monkeypatch.setattr("graphviz.Digraph.pipe", lambda self, format=None: b"")
     """Suffix wins over a conflicting `format`, with a warning, and the
     returned Digraph matches the file that was written."""
+    monkeypatch.setattr("graphviz.Digraph.pipe", lambda self, format=None: b"")
     with caplog.at_level(logging.WARNING, logger="burr.core.graph"):
         digraph = graph.visualize(
             output_file_path=f"{tmp_path}/app.png",
