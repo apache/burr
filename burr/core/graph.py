@@ -291,6 +291,23 @@ class Graph:
                 digraph_attr.setdefault(g_key, {}).update(**g_value)
             else:
                 digraph_attr[g_key] = g_value
+        if output_file_path:
+            suffix_format = pathlib.Path(output_file_path).suffix.partition(".")[-1].lower()
+            requested_format = digraph_attr.get("format")
+            if suffix_format and requested_format and requested_format.lower() != suffix_format:
+                # The file is rendered in the suffix format (see
+                # _render_graphviz), so warn instead of silently ignoring
+                # `format`, and keep the returned Digraph in sync with
+                # the file that was written.
+                logger.warning(
+                    "visualize() got format=%r but output_file_path %r has suffix %r; "
+                    "the suffix takes priority and the graph will be rendered as %r.",
+                    requested_format,
+                    str(output_file_path),
+                    f".{suffix_format}",
+                    suffix_format,
+                )
+                digraph_attr["format"] = suffix_format
         digraph = graphviz.Digraph(**digraph_attr)
         for action in self.actions:
             label = action.name if not include_state else _get_state_label(action)

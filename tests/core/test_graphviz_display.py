@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import logging
 import pathlib
 
 import pytest
@@ -135,3 +136,38 @@ def test_visualize_none_attr_keeps_defaults(graph):
     assert digraph.graph_attr["rankdir"] == "TB"
     assert digraph.node_attr["fillcolor"] == "#b4d8e4"
     assert digraph.edge_attr == {}
+
+
+def test_visualize_format_suffix_mismatch_warns_and_syncs(graph, tmp_path, caplog, monkeypatch):
+    monkeypatch.setattr("graphviz.Digraph.pipe", lambda self, format=None: b"")
+    """Suffix wins over a conflicting `format`, with a warning, and the
+    returned Digraph matches the file that was written."""
+    with caplog.at_level(logging.WARNING, logger="burr.core.graph"):
+        digraph = graph.visualize(
+            output_file_path=f"{tmp_path}/app.png",
+            format="svg",
+        )
+
+    assert "suffix takes priority" in caplog.text
+    assert digraph.format == "png"
+    assert pathlib.Path(tmp_path, "app.png").exists()
+
+
+def test_visualize_format_matching_suffix_no_warning(graph, tmp_path, caplog, monkeypatch):
+    monkeypatch.setattr("graphviz.Digraph.pipe", lambda self, format=None: b"")
+    with caplog.at_level(logging.WARNING, logger="burr.core.graph"):
+        digraph = graph.visualize(
+            output_file_path=f"{tmp_path}/app.png",
+            format="png",
+        )
+
+    assert "suffix takes priority" not in caplog.text
+    assert digraph.format == "png"
+
+
+def test_visualize_format_without_output_path_kept(graph, caplog):
+    with caplog.at_level(logging.WARNING, logger="burr.core.graph"):
+        digraph = graph.visualize(format="svg")
+
+    assert "suffix takes priority" not in caplog.text
+    assert digraph.format == "svg"
