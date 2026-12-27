@@ -510,13 +510,14 @@ class SQLitePersister(BaseStatePersister, BaseCopyable):
                 cursor.execute(
                     f"SELECT position, state, sequence_id, app_id, created_at, status FROM {self.table_name} "
                     f"WHERE partition_key = ? AND app_id = ? "
-                    f"ORDER BY sequence_id DESC LIMIT 1",
+                    f"ORDER BY sequence_id DESC, created_at DESC, rowid DESC LIMIT 1",
                     (partition_key, app_id),
                 )
             else:
                 cursor.execute(
                     f"SELECT position, state, sequence_id, app_id, created_at, status FROM {self.table_name} "
-                    f"WHERE partition_key = ? AND app_id = ? AND sequence_id = ?",
+                    f"WHERE partition_key = ? AND app_id = ? AND sequence_id = ? "
+                    f"ORDER BY created_at DESC, rowid DESC LIMIT 1",
                     (partition_key, app_id, sequence_id),
                 )
         except sqlite3.OperationalError as e:
