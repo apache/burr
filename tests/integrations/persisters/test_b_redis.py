@@ -277,3 +277,66 @@ async def test_async_list_app_ids_with_ns(async_redis_persister_with_ns):
 async def test_async_load_nonexistent_key_with_ns(async_redis_persister_with_ns):
     state_data = await async_redis_persister_with_ns.load("pk", "nonexistent_key")
     assert state_data is None
+
+
+def test_save_same_sequence_id_twice_raises_and_keeps_first(redis_persister):
+    redis_persister.save("pk", "app_id", 1, "pos", state.State({"a": 1}), "completed")
+    with pytest.raises(ValueError, match="already exists"):
+        redis_persister.save("pk", "app_id", 1, "pos", state.State({"a": 2}), "completed")
+    assert redis_persister.load("pk", "app_id", 1)["state"].get_all() == {"a": 1}
+
+
+def test_concurrent_save_same_sequence_id_only_one_wins(redis_persister):
+    import threading
+
+    results = []
+
+    def save(value):
+        persister = RedisBasePersister.from_values(host="localhost", port=6379, db=0)
+        try:
+            persister.save("pk", "app_id", 1, "pos", state.State({"a": value}), "completed")
+            results.append(("saved", value))
+        except ValueError:
+            results.append(("exists", value))
+        finally:
+            persister.cleanup()
+
+    threads = [threading.Thread(target=save, args=(value,)) for value in (1, 2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(outcome for outcome, _ in results) == ["exists", "saved"]
+    winner = next(value for outcome, value in results if outcome == "saved")
+    assert redis_persister.load("pk", "app_id", 1)["state"].get_all() == {"a": winner}
+
+
+def test_saving_older_sequence_id_does_not_move_pointer_backwards(redis_persister):
+    redis_persister.save("pk", "app_id", 2, "pos", state.State({"a": 2}), "completed")
+    redis_persister.save("pk", "app_id", 1, "pos", state.State({"a": 1}), "completed")
+    latest = redis_persister.load("pk", "app_id")
+    assert latest["sequence_id"] == 2
+    assert latest["state"].get_all() == {"a": 2}
+    # the older checkpoint itself is still there when asked for explicitly
+    assert redis_persister.load("pk", "app_id", 1)["state"].get_all() == {"a": 1}
+
+
+async def test_async_save_same_sequence_id_twice_raises(async_redis_persister):
+    await async_redis_persister.save("pk", "app_id", 1, "pos", state.State({"a": 1}), "completed")
+    with pytest.raises(ValueError, match="already exists"):
+        await async_redis_persister.save(
+            "pk", "app_id", 1, "pos", state.State({"a": 2}), "completed"
+        )
+    data = await async_redis_persister.load("pk", "app_id", 1)
+    assert data["state"].get_all() == {"a": 1}
+
+
+async def test_async_saving_older_sequence_id_does_not_move_pointer_backwards(
+    async_redis_persister,
+):
+    await async_redis_persister.save("pk", "app_id", 2, "pos", state.State({"a": 2}), "completed")
+    await async_redis_persister.save("pk", "app_id", 1, "pos", state.State({"a": 1}), "completed")
+    latest = await async_redis_persister.load("pk", "app_id")
+    assert latest["sequence_id"] == 2
+    assert latest["state"].get_all() == {"a": 2}

@@ -181,27 +181,52 @@ class RedisBasePersister(persistence.BaseStatePersister):
         if partition_key is None:
             partition_key = self.PARTITION_KEY_DEFAULT
         key = self.create_key(app_id, partition_key, sequence_id)
-        if self.connection.exists(key):
-            raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
         json_state = json.dumps(state.serialize(**self.serde_kwargs))
         namespaced_partition_key = add_namespace_to_partition_key(partition_key, self.namespace)
-        # One transaction: load() finds the latest checkpoint through the sorted set. If a save is
-        # cut off between the two writes, a resumed app repeats a step that can't be saved again.
-        with self.connection.pipeline() as pipe:
-            pipe.hset(
-                key,
-                mapping={
-                    "partition_key": partition_key,
-                    "app_id": app_id,
-                    "sequence_id": sequence_id,
-                    "position": position,
-                    "state": json_state,
-                    "status": status,
-                    "created_at": datetime.now(timezone.utc).isoformat(),
-                },
-            )
-            pipe.zadd(namespaced_partition_key, {app_id: sequence_id})
-            pipe.execute()
+        mapping = {
+            "partition_key": partition_key,
+            "app_id": app_id,
+            "sequence_id": sequence_id,
+            "position": position,
+            "state": json_state,
+            "status": status,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if isinstance(self.connection, redis.cluster.RedisCluster):
+            # A cluster pipeline can't watch(), and a transaction only takes keys of one
+            # slot, so keep the plain check-then-write here. GT still keeps the pointer
+            # from moving backwards (Redis >= 6.2).
+            if self.connection.exists(key):
+                raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
+            with self.connection.pipeline() as pipe:
+                pipe.hset(key, mapping=mapping)
+                pipe.zadd(namespaced_partition_key, {app_id: sequence_id}, gt=True)
+                pipe.execute()
+            return
+        # Watch the checkpoint key so the exists check and the writes are atomic with
+        # respect to a concurrent save of the same sequence_id: without it, both saves
+        # pass the check and the second silently overwrites the first. One transaction
+        # for the writes themselves: load() finds the latest checkpoint through the
+        # sorted set, so a save cut off between the two writes would leave a resumed
+        # app repeating a step that can't be saved again. GT keeps the pointer
+        # monotonic when an older sequence_id is saved after a newer one.
+        while True:
+            try:
+                with self.connection.pipeline() as pipe:
+                    pipe.watch(key)
+                    if pipe.exists(key):
+                        raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
+                    pipe.multi()
+                    pipe.hset(key, mapping=mapping)
+                    pipe.zadd(namespaced_partition_key, {app_id: sequence_id}, gt=True)
+                    pipe.execute()
+                return
+            except redis.WatchError:
+                # WatchError also fires when the connection drops while watching, so
+                # only report "already exists" if the checkpoint is really there;
+                # otherwise retry the save.
+                if self.connection.exists(key):
+                    raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
 
     def cleanup(self):
         """Closes the connection to the database."""
@@ -374,26 +399,41 @@ class AsyncRedisBasePersister(persistence.AsyncBaseStatePersister):
         if partition_key is None:
             partition_key = self.PARTITION_KEY_DEFAULT
         key = self.create_key(app_id, partition_key, sequence_id)
-        if await self.connection.exists(key):
-            raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
         json_state = json.dumps(state.serialize(**self.serde_kwargs))
         namespaced_partition_key = add_namespace_to_partition_key(partition_key, self.namespace)
-        # One transaction, see RedisBasePersister.save().
-        async with self.connection.pipeline() as pipe:
-            pipe.hset(
-                key,
-                mapping={
-                    "partition_key": partition_key,
-                    "app_id": app_id,
-                    "sequence_id": sequence_id,
-                    "position": position,
-                    "state": json_state,
-                    "status": status,
-                    "created_at": datetime.now(timezone.utc).isoformat(),
-                },
-            )
-            pipe.zadd(namespaced_partition_key, {app_id: sequence_id})
-            await pipe.execute()
+        mapping = {
+            "partition_key": partition_key,
+            "app_id": app_id,
+            "sequence_id": sequence_id,
+            "position": position,
+            "state": json_state,
+            "status": status,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if isinstance(self.connection, aredis.cluster.RedisCluster):
+            # Cluster path, see RedisBasePersister.save().
+            if await self.connection.exists(key):
+                raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
+            async with self.connection.pipeline() as pipe:
+                pipe.hset(key, mapping=mapping)
+                pipe.zadd(namespaced_partition_key, {app_id: sequence_id}, gt=True)
+                await pipe.execute()
+            return
+        # Watch + one transaction, see RedisBasePersister.save().
+        while True:
+            try:
+                async with self.connection.pipeline() as pipe:
+                    await pipe.watch(key)
+                    if await pipe.exists(key):
+                        raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
+                    pipe.multi()
+                    pipe.hset(key, mapping=mapping)
+                    pipe.zadd(namespaced_partition_key, {app_id: sequence_id}, gt=True)
+                    await pipe.execute()
+                return
+            except redis.WatchError:
+                if await self.connection.exists(key):
+                    raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
 
     async def cleanup(self):
         """Closes the connection to the database."""
