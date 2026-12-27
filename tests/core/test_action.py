@@ -317,6 +317,36 @@ def test_condition_expr_complex():
     assert cond.run(State({"foo": "baz", "baz": "corge"})) == {Condition.KEY: False}
 
 
+def test_condition_expr_walrus_target_not_required():
+    cond = Condition.expr("(n := len(xs)) > 1")
+    assert cond.reads == ["xs"]
+    assert cond.run(State({"xs": [1, 2, 3]})) == {Condition.KEY: True}
+    assert cond.run(State({"xs": [1]})) == {Condition.KEY: False}
+
+
+def test_condition_expr_walrus_target_reused():
+    cond = Condition.expr("(n := len(xs)) > 1 and n < 10")
+    assert cond.reads == ["xs"]
+    assert cond.run(State({"xs": [1, 2, 3]})) == {Condition.KEY: True}
+
+
+def test_condition_expr_walrus_read_before_write_still_required():
+    cond = Condition.expr("(n := n + 1) > 1")
+    assert cond.reads == ["n"]
+    assert cond.run(State({"n": 1})) == {Condition.KEY: True}
+    assert cond.run(State({"n": 0})) == {Condition.KEY: False}
+
+
+def test_condition_expr_walrus_in_comprehension_binds_enclosing_scope():
+    # Per PEP 572 a walrus target in a comprehension binds in the enclosing
+    # scope, so neither the element expression nor a use after the
+    # comprehension requires ``y`` from state. (The comprehension variable
+    # ``x`` is still collected; that is tracked separately.)
+    cond = Condition.expr("len([y for x in xs if (y := x + 1) > 1]) > 0 and y > 1")
+    assert "y" not in cond.reads
+    assert "xs" in cond.reads
+
+
 # ---------------------------------------------------------------------------
 # Condition.safe_expr -- restricted-AST evaluator
 # ---------------------------------------------------------------------------

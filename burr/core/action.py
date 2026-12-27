@@ -773,10 +773,65 @@ class Condition(Function):
         class NameVisitor(ast.NodeVisitor):
             def __init__(self):
                 self.names = set()
+                # Names bound by a walrus assignment earlier in the
+                # expression; reading them does not require a state key.
+                self.bound = set()
 
             def visit_Name(self, node):
-                if node.id not in all_builtins:
+                if node.id not in all_builtins and node.id not in self.bound:
                     self.names.add(node.id)
+
+            def visit_NamedExpr(self, node):
+                # Visit the value first so a read-before-write such as
+                # ``(n := n + 1)`` still requires ``n`` from state, then
+                # mark the target as bound for the rest of the expression.
+                self.visit(node.value)
+                self.bound.add(node.target.id)
+
+            def _visit_comprehension(self, node, result_nodes):
+                # A walrus target inside a comprehension binds in the
+                # enclosing scope (PEP 572), and the generators run before
+                # the result expression, so visit them first even though
+                # the AST lists the result node before the generators.
+                for generator in node.generators:
+                    self.visit(generator.iter)
+                    self.visit(generator.target)
+                    for condition in generator.ifs:
+                        self.visit(condition)
+                for result_node in result_nodes:
+                    self.visit(result_node)
+
+            def visit_ListComp(self, node):
+                self._visit_comprehension(node, [node.elt])
+
+            def visit_SetComp(self, node):
+                self._visit_comprehension(node, [node.elt])
+
+            def visit_GeneratorExp(self, node):
+                self._visit_comprehension(node, [node.elt])
+
+            def visit_DictComp(self, node):
+                self._visit_comprehension(node, [node.key, node.value])
+
+            def visit_IfExp(self, node):
+                # The test is evaluated before either branch, although the
+                # AST lists the body first.
+                self.visit(node.test)
+                self.visit(node.body)
+                self.visit(node.orelse)
+
+            def visit_Lambda(self, node):
+                for default in node.args.defaults:
+                    self.visit(default)
+                for default in node.args.kw_defaults:
+                    if default is not None:
+                        self.visit(default)
+                # A walrus target inside a lambda binds in the lambda's
+                # scope, not the enclosing one, so it must not mark the
+                # name as bound for the rest of the expression.
+                outer_bound = set(self.bound)
+                self.visit(node.body)
+                self.bound = outer_bound
 
         # Visit the nodes and collect variable names
         visitor = NameVisitor()
