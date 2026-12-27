@@ -17,6 +17,8 @@
 
 import os
 import pickle
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from pymongo.errors import InvalidOperation
@@ -55,6 +57,43 @@ def test_list_app_ids(mongodb_persister):
 def test_load_nonexistent_key(mongodb_persister):
     state_data = mongodb_persister.load("pk", "nonexistent_key")
     assert state_data is None
+
+
+def test_only_one_of_two_savers_of_a_step_succeeds(mongodb_persister):
+    """Two requests for one app can save the same step at the same time."""
+    start = threading.Barrier(2)
+
+    def save(value: int):
+        start.wait()
+        try:
+            mongodb_persister.save("pk", "app_id", 1, "pos", state.State({"a": value}), "completed")
+        except ValueError as e:
+            assert "already exists" in str(e)
+            return None
+        return value
+
+    with ThreadPoolExecutor(2) as pool:
+        saved = [value for value in pool.map(save, [1, 2]) if value is not None]
+    assert len(saved) == 1
+    assert mongodb_persister.load("pk", "app_id", 1)["state"].get_all() == {"a": saved[0]}
+
+
+def test_step_saved_by_an_older_version_is_not_saved_again(mongodb_persister):
+    """Older versions let MongoDB choose the `_id`."""
+    mongodb_persister.collection.insert_one(
+        {
+            "partition_key": "pk",
+            "app_id": "app_id",
+            "sequence_id": 1,
+            "position": "pos",
+            "state": '{"a": 1}',
+            "status": "completed",
+            "created_at": "2026-01-01T00:00:00+00:00",
+        }
+    )
+    with pytest.raises(ValueError, match="already exists"):
+        mongodb_persister.save("pk", "app_id", 1, "pos", state.State({"a": 2}), "completed")
+    assert mongodb_persister.load("pk", "app_id", 1)["state"].get_all() == {"a": 1}
 
 
 def test_backwards_compatible_persister():

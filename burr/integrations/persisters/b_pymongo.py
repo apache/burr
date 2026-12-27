@@ -23,6 +23,7 @@ from typing import Literal, Optional
 
 from pymongo import MongoClient
 from pymongo.driver_info import DriverInfo
+from pymongo.errors import DuplicateKeyError
 
 from burr.core import persistence, state
 
@@ -185,20 +186,28 @@ class MongoDBBasePersister(persistence.BaseStatePersister):
         :return:
         """
         key = {"partition_key": partition_key, "app_id": app_id, "sequence_id": sequence_id}
+        already_exists = f"partition_key:app_id:sequence_id[{key}] already exists."
+        # Steps saved by older versions of Burr have a random `_id`, only a query finds them.
         if self.collection.find_one(key):
-            raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
+            raise ValueError(already_exists)
         json_state = json.dumps(state.serialize(**self.serde_kwargs))
-        self.collection.insert_one(
-            {
-                "partition_key": partition_key,
-                "app_id": app_id,
-                "sequence_id": sequence_id,
-                "position": position,
-                "state": json_state,
-                "status": status,
-                "created_at": datetime.now(timezone.utc).isoformat(),
-            }
-        )
+        try:
+            self.collection.insert_one(
+                {
+                    # Two savers can get past the check above at the same time. MongoDB keeps
+                    # `_id` unique, so only one of them can insert the step.
+                    "_id": key,
+                    "partition_key": partition_key,
+                    "app_id": app_id,
+                    "sequence_id": sequence_id,
+                    "position": position,
+                    "state": json_state,
+                    "status": status,
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+        except DuplicateKeyError as e:
+            raise ValueError(already_exists) from e
 
     def cleanup(self):
         """Closes the connection to the database."""
