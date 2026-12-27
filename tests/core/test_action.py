@@ -1532,3 +1532,36 @@ def test_class_based_action_source_with_unhashable_class():
             return state
 
     assert UnhashableAction().get_source() == inspect.getsource(UnhashableAction)
+
+
+def test_class_based_action_source_is_kept_per_class():
+    class EqualMeta(type(Action)):
+        def __eq__(cls, other):
+            return isinstance(other, EqualMeta)
+
+        def __hash__(cls):
+            return 1
+
+    class FirstAction(Action, metaclass=EqualMeta):
+        @property
+        def reads(self) -> list[str]:
+            return []
+
+        @property
+        def writes(self) -> list[str]:
+            return []
+
+        def run(self, state: State) -> dict:
+            return {}
+
+        def update(self, result: dict, state: State) -> State:
+            return state
+
+    class SecondAction(FirstAction):
+        def run(self, state: State) -> dict:
+            return {"second": True}
+
+    # The two classes compare equal, and the second one inherits from the first
+    assert FirstAction == SecondAction
+    assert FirstAction().get_source() == inspect.getsource(FirstAction)
+    assert SecondAction().get_source() == inspect.getsource(SecondAction)

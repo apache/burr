@@ -27,7 +27,6 @@ import sys
 import textwrap
 import types
 import typing
-import weakref
 
 UnionType = types.UnionType
 
@@ -61,22 +60,22 @@ from burr.core.state import State
 logger = logging.getLogger(__name__)
 
 
-_class_sources: "weakref.WeakKeyDictionary[type, str]" = weakref.WeakKeyDictionary()
-
-
 def _get_class_source(cls: type) -> str:
     """Before Python 3.13, ``inspect.getsource`` parses the whole module each time it is given a
     class. Trackers ask for it whenever they log a new application's graph, so keep the result.
 
+    It is kept on the class itself, so it belongs to that exact class and goes away with it.
+
     :param cls: Class to get the source of
     :return: The source code of the class
     """
-    try:
-        if cls not in _class_sources:
-            _class_sources[cls] = inspect.getsource(cls)
-        return _class_sources[cls]
-    except TypeError:  # a metaclass can make its classes unhashable
-        return inspect.getsource(cls)
+    # Look only at the class's own attributes: a subclass must not get its parent's source
+    source = cls.__dict__.get("_burr_class_source")
+    if source is None:
+        source = inspect.getsource(cls)
+        with contextlib.suppress(Exception):  # a metaclass can reject new attributes
+            cls._burr_class_source = source
+    return source
 
 
 def _validate_declared_reads(fn: Callable, declared_reads: list[str]) -> None:
