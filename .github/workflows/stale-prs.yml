@@ -181,6 +181,9 @@ jobs:
                     `, { id: pr.node_id });
                     draftState = result?.convertPullRequestToDraft?.pullRequest?.isDraft === true
                       ? 'converted' : 'unconfirmed';
+                    if (draftState === 'unconfirmed') {
+                      console.log(`#${pr.number}: draft conversion could not be confirmed`);
+                    }
                   } catch (e) {
                     console.log(`#${pr.number}: could not convert to draft (${e.message})`);
                     draftState = 'unconfirmed';
@@ -191,7 +194,7 @@ jobs:
                   ? 'This PR has been converted to draft.'
                   : draftState === 'already-draft'
                     ? 'This PR is already a draft.'
-                    : 'This PR has been marked stale. Draft conversion could not be confirmed.';
+                    : 'This PR has been marked stale.';
                 const staleMsg = [
                   `This PR has been inactive for ${daysSinceUpdate} days after receiving review feedback.`,
                   draftLine,
