@@ -95,11 +95,11 @@ def _render_graphviz(
     """
     output_file_path = pathlib.Path(output_file_path)
 
-    if output_file_path.suffix != "":
-        # infer format from path; i.e., extract `svg` from the `.svg` suffix
-        fmt = output_file_path.suffix.partition(".")[-1]
-    else:
-        fmt = default_format or "png"
+    # Infer format from path; i.e., extract `svg` from the `.svg` suffix.
+    # Graphviz only recognizes lowercase format names, so normalize once
+    # here -- this covers an uppercase suffix (`.PNG`) as well as an
+    # uppercase `format=` on a suffix-less path.
+    fmt = (output_file_path.suffix.partition(".")[-1] or default_format or "png").lower()
 
     path_without_suffix = pathlib.Path(output_file_path.parent, output_file_path.stem)
     if write_dot or view:
@@ -293,6 +293,9 @@ class Graph:
                 digraph_attr.setdefault(g_key, {}).update(**g_value)
             else:
                 digraph_attr[g_key] = g_value
+        if isinstance(digraph_attr.get("format"), str):
+            # Graphviz only recognizes lowercase format names.
+            digraph_attr["format"] = digraph_attr["format"].lower()
         if output_file_path:
             suffix_format = pathlib.Path(output_file_path).suffix.partition(".")[-1].lower()
             requested_format = digraph_attr.get("format")
