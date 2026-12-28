@@ -89,6 +89,7 @@ from burr.lifecycle.base import (
     PostApplicationExecuteCallHook,
     PostApplicationExecuteCallHookAsync,
     PostEndStreamHook,
+    PostEndStreamHookAsync,
     PostStreamItemHook,
     PostStreamItemHookAsync,
     PreApplicationExecuteCallHook,
@@ -3535,6 +3536,202 @@ async def test_astream_result_non_streaming_exception_skips_post_end_stream():
 
     assert len(stream_event_tracker.pre_start_stream_calls) == 0
     assert len(stream_event_tracker.post_end_stream_calls) == 0
+
+
+async def test_astream_result_started_stream_setup_exception_calls_post_end_stream():
+    """Once ``pre_start_stream`` has completed, an exception in ``astream_result`` must
+    still run ``post_end_stream`` on all adapters (including ``PostEndStreamHook``-only ones)."""
+    stream_event_tracker = StreamEventCaptureTracker()
+
+    class PostEndOnlyHook(PostEndStreamHook):
+        def __init__(self):
+            self.calls = 0
+
+        def post_end_stream(self, **future_kwargs):
+            self.calls += 1
+
+    post_end_only = PostEndOnlyHook()
+
+    # Passing a synchronous streaming action to astream_result runs pre_start_stream
+    # and then raises ValueError inside astream_result's try block.
+    @streaming_action(reads=[], writes=[])
+    def sync_stream(state: State):
+        yield {"chunk": "a"}, state
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(sync_stream)
+        .with_entrypoint("sync_stream")
+        .with_hooks(stream_event_tracker, post_end_only)
+        .build()
+    )
+
+    with pytest.raises(ValueError, match="not.*async"):
+        await app.astream_result(halt_after=["sync_stream"])
+
+    assert len(stream_event_tracker.pre_start_stream_calls) == 1
+    assert len(stream_event_tracker.post_end_stream_calls) == 1
+    assert post_end_only.calls == 1
+
+
+async def test_astream_result_streaming_action_exception_calls_post_end_stream():
+    """A failing async streaming action whose stream started must still run ``post_end_stream``."""
+    stream_event_tracker = StreamEventCaptureTracker()
+    async_stream_tracker = StreamEventCaptureTrackerAsync()
+
+    @streaming_action(reads=[], writes=["response"])
+    async def fail_stream(state: State):
+        yield {"response": "partial"}, None
+        raise ValueError("stream failure")
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(fail_stream)
+        .with_entrypoint("fail_stream")
+        .with_hooks(stream_event_tracker, async_stream_tracker)
+        .build()
+    )
+
+    _, container = await app.astream_result(halt_after=["fail_stream"])
+    with pytest.raises(ValueError, match="stream failure"):
+        async for _ in container:
+            pass
+
+    assert len(stream_event_tracker.pre_start_stream_calls) == 1
+    assert len(stream_event_tracker.post_stream_item_calls) == 1
+    assert len(stream_event_tracker.post_end_stream_calls) == 1
+    assert len(async_stream_tracker.pre_start_stream_calls) == 1
+    assert len(async_stream_tracker.post_stream_item_calls) == 1
+    assert len(async_stream_tracker.post_end_stream_calls) == 1
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+async def test_stream_result_partial_pre_start_stream_failure_ends_only_started_adapters(
+    is_async: bool,
+):
+    """When one ``pre_start_stream`` hook raises after an earlier hook succeeded, only
+    already-started adapters receive ``post_end_stream`` -- uninitialized adapters are
+    skipped so they cannot mask the original exception."""
+
+    class StrictStreamHook(PreStartStreamHook, PostEndStreamHook):
+        def __init__(self, fail_on_start: bool = False):
+            self.fail_on_start = fail_on_start
+            self.active_streams: set = set()
+            self.pre_calls = 0
+            self.post_calls = 0
+
+        def pre_start_stream(self, *, action, sequence_id, app_id, partition_key, **future_kwargs):
+            self.pre_calls += 1
+            if self.fail_on_start:
+                raise RuntimeError("pre_start_stream hook failed")
+            self.active_streams.add((app_id, action, partition_key))
+
+        def post_end_stream(self, *, action, sequence_id, app_id, partition_key, **future_kwargs):
+            self.post_calls += 1
+            self.active_streams.remove((app_id, action, partition_key))
+
+    class PostEndOnlyHook(PostEndStreamHook):
+        def __init__(self):
+            self.calls = 0
+
+        def post_end_stream(self, **future_kwargs):
+            self.calls += 1
+
+    started_hook = StrictStreamHook()
+    failing_hook = StrictStreamHook(fail_on_start=True)
+    unreached_hook = StrictStreamHook()
+    post_end_only = PostEndOnlyHook()
+
+    if is_async:
+
+        @streaming_action(reads=[], writes=[])
+        async def act(state: State):
+            yield {"x": 1}, state
+
+    else:
+
+        @streaming_action(reads=[], writes=[])
+        def act(state: State):
+            yield {"x": 1}, state
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(act)
+        .with_entrypoint("act")
+        .with_hooks(started_hook, failing_hook, unreached_hook, post_end_only)
+        .build()
+    )
+
+    with pytest.raises(RuntimeError, match="pre_start_stream hook failed"):
+        if is_async:
+            await app.astream_result(halt_after=["act"])
+        else:
+            app.stream_result(halt_after=["act"])
+
+    assert started_hook.pre_calls == 1
+    assert started_hook.post_calls == 1
+    assert started_hook.active_streams == set()
+    assert failing_hook.pre_calls == 1
+    assert failing_hook.post_calls == 0
+    assert unreached_hook.pre_calls == 0
+    assert unreached_hook.post_calls == 0
+    assert post_end_only.calls == 0
+
+
+async def test_astream_result_partial_async_pre_start_stream_failure_ends_only_started_adapters():
+    """When sync and async ``pre_start_stream`` hooks partially succeed before an async hook
+    raises, every adapter that completed ``pre_start_stream`` (sync and async) gets
+    ``post_end_stream`` and the failing adapter does not."""
+    sync_started = StreamEventCaptureTracker()
+
+    class StrictAsyncStreamHook(PreStartStreamHookAsync, PostEndStreamHookAsync):
+        def __init__(self, fail_on_start: bool = False):
+            self.fail_on_start = fail_on_start
+            self.active_streams: set = set()
+            self.pre_calls = 0
+            self.post_calls = 0
+
+        async def pre_start_stream(
+            self, *, action, sequence_id, app_id, partition_key, **future_kwargs
+        ):
+            self.pre_calls += 1
+            await asyncio.sleep(0)
+            if self.fail_on_start:
+                raise RuntimeError("async pre_start_stream failed")
+            self.active_streams.add((app_id, action, partition_key))
+
+        async def post_end_stream(
+            self, *, action, sequence_id, app_id, partition_key, **future_kwargs
+        ):
+            self.post_calls += 1
+            await asyncio.sleep(0)
+            self.active_streams.remove((app_id, action, partition_key))
+
+    async_started = StrictAsyncStreamHook()
+    async_failing = StrictAsyncStreamHook(fail_on_start=True)
+
+    @streaming_action(reads=[], writes=[])
+    async def act(state: State):
+        yield {"x": 1}, state
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(act)
+        .with_entrypoint("act")
+        .with_hooks(sync_started, async_started, async_failing)
+        .build()
+    )
+
+    with pytest.raises(RuntimeError, match="async pre_start_stream failed"):
+        await app.astream_result(halt_after=["act"])
+
+    assert len(sync_started.pre_start_stream_calls) == 1
+    assert len(sync_started.post_end_stream_calls) == 1
+    assert async_started.pre_calls == 1
+    assert async_started.post_calls == 1
+    assert async_started.active_streams == set()
+    assert async_failing.pre_calls == 1
+    assert async_failing.post_calls == 0
 
 
 async def test_astream_result_halt_after_run_through_non_streaming():

@@ -205,6 +205,55 @@ class LifecycleAdapterSet:
         self.call_all_lifecycle_hooks_sync(hook_name, **kwargs)
         await self.call_all_lifecycle_hooks_async(hook_name, **kwargs)
 
+    def _call_lifecycle_hooks_sync_tracked(
+        self,
+        hook_name: str,
+        completed_adapters: List["LifecycleAdapter"],
+        /,
+        **kwargs,
+    ):
+        """Calls all synchronous hooks for ``hook_name``, appending each adapter to
+        ``completed_adapters`` once its hook succeeds."""
+        if not self._does_hook(hook_name, False):
+            return
+        for adapter in self.sync_hooks[hook_name]:
+            getattr(adapter, hook_name)(**kwargs)
+            completed_adapters.append(adapter)
+
+    async def _call_lifecycle_hooks_sync_and_async_tracked(
+        self,
+        hook_name: str,
+        completed_adapters: List["LifecycleAdapter"],
+        /,
+        **kwargs,
+    ):
+        """Calls all sync and async hooks for ``hook_name``, appending each adapter to
+        ``completed_adapters`` once its hook succeeds.
+
+        Async hooks are awaited with ``return_exceptions=True`` so every started coroutine
+        settles before re-raising the first error and ``completed_adapters`` accurately
+        reflects which adapters initialized state.
+        """
+        self._call_lifecycle_hooks_sync_tracked(hook_name, completed_adapters, **kwargs)
+        if not self._does_hook(hook_name, True):
+            return
+        adapters = self.async_hooks[hook_name]
+        if not adapters:
+            return
+        results = await asyncio.gather(
+            *(getattr(adapter, hook_name)(**kwargs) for adapter in adapters),
+            return_exceptions=True,
+        )
+        first_exc = None
+        for adapter, result in zip(adapters, results):
+            if isinstance(result, BaseException):
+                if first_exc is None:
+                    first_exc = result
+            else:
+                completed_adapters.append(adapter)
+        if first_exc is not None:
+            raise first_exc
+
     @property
     def adapters(self) -> List["LifecycleAdapter"]:
         """Gives the adapters in this group
