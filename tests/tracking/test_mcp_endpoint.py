@@ -274,7 +274,12 @@ async def test_negative_max_chars_is_rejected(backend, max_chars_limit):
             max_chars=-5,
         )
         assert "max_chars must be non-negative" in await _error(
-            client, "key_history", project_id=PROJECT, app_id="conv-refused", key="answer", max_chars=-1
+            client,
+            "key_history",
+            project_id=PROJECT,
+            app_id="conv-refused",
+            key="answer",
+            max_chars=-1,
         )
 
 
