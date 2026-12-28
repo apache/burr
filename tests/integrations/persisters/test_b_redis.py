@@ -340,3 +340,68 @@ async def test_async_saving_older_sequence_id_does_not_move_pointer_backwards(
     latest = await async_redis_persister.load("pk", "app_id")
     assert latest["sequence_id"] == 2
     assert latest["state"].get_all() == {"a": 2}
+
+
+def test_save_lost_reply_after_execute_is_not_reported_as_already_exists(
+    redis_persister, monkeypatch
+):
+    """If the connection drops after EXEC ran but before its reply arrives, the
+    save went through, so it must not raise "already exists"."""
+    original_pipeline = redis_persister.connection.pipeline
+
+    class LostReplyPipeline:
+        def __init__(self, pipe):
+            self._pipe = pipe
+
+        def __enter__(self):
+            self._pipe.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._pipe.__exit__(*exc)
+
+        def __getattr__(self, name):
+            return getattr(self._pipe, name)
+
+        def execute(self):
+            self._pipe.execute()
+            raise redis.WatchError
+
+    monkeypatch.setattr(
+        redis_persister.connection, "pipeline", lambda: LostReplyPipeline(original_pipeline())
+    )
+    redis_persister.save("pk", "app_id", 1, "pos", state.State({"a": 1}), "completed")
+    assert redis_persister.load("pk", "app_id", 1)["state"].get_all() == {"a": 1}
+
+
+async def test_async_save_lost_reply_after_execute_is_not_reported_as_already_exists(
+    async_redis_persister, monkeypatch
+):
+    original_pipeline = async_redis_persister.connection.pipeline
+
+    class LostReplyPipeline:
+        def __init__(self, pipe):
+            self._pipe = pipe
+
+        async def __aenter__(self):
+            await self._pipe.__aenter__()
+            return self
+
+        async def __aexit__(self, *exc):
+            return await self._pipe.__aexit__(*exc)
+
+        def __getattr__(self, name):
+            return getattr(self._pipe, name)
+
+        async def execute(self):
+            await self._pipe.execute()
+            raise redis.WatchError
+
+    monkeypatch.setattr(
+        async_redis_persister.connection,
+        "pipeline",
+        lambda: LostReplyPipeline(original_pipeline()),
+    )
+    await async_redis_persister.save("pk", "app_id", 1, "pos", state.State({"a": 1}), "completed")
+    data = await async_redis_persister.load("pk", "app_id", 1)
+    assert data["state"].get_all() == {"a": 1}

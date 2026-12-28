@@ -223,9 +223,14 @@ class RedisBasePersister(persistence.BaseStatePersister):
                 return
             except redis.WatchError:
                 # WatchError also fires when the connection drops while watching, so
-                # only report "already exists" if the checkpoint is really there;
-                # otherwise retry the save.
-                if self.connection.exists(key):
+                # only report "already exists" if someone else's checkpoint is really
+                # there; otherwise retry the save. If the stored created_at is ours,
+                # the transaction went through and only its reply was lost, so the
+                # save succeeded.
+                stored = self.connection.hget(key, "created_at")
+                if stored in (mapping["created_at"], mapping["created_at"].encode()):
+                    return
+                if stored is not None:
                     raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
 
     def cleanup(self):
@@ -432,7 +437,12 @@ class AsyncRedisBasePersister(persistence.AsyncBaseStatePersister):
                     await pipe.execute()
                 return
             except redis.WatchError:
-                if await self.connection.exists(key):
+                # See RedisBasePersister.save(): a stored created_at matching ours
+                # means the transaction went through and only its reply was lost.
+                stored = await self.connection.hget(key, "created_at")
+                if stored in (mapping["created_at"], mapping["created_at"].encode()):
+                    return
+                if stored is not None:
                     raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
 
     async def cleanup(self):
