@@ -253,7 +253,9 @@ class Graph:
         """Visualizes the graph using graphviz. This will render the graph.
 
         :param output_file_path: The path to save this to, None if you don't want to save. Do not pass an extension
-            for graphviz, instead pass `format` in `engine_kwargs` (e.g. `format="png"`)
+            for graphviz, instead pass `format` in `engine_kwargs` (e.g. `format="png"`). If the path does have
+            a suffix, it is matched case-insensitively and the file is written with a lowercase suffix
+            (e.g. `app.PNG` is saved as `app.png`).
         :param include_conditions: Whether to include condition strings on the edges (this can get noisy)
         :param include_state: Whether to indicate the action "signature" (reads/writes) on the nodes
         :param view: Whether to bring up a view
