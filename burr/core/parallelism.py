@@ -247,7 +247,9 @@ class TaskBasedParallelAction(SingleStepAction):
     can only use synchronous generators. Furthermore, with asynchronous implementations, the generator for reduce
     will be asynchronous as well (regardless of whether your task functions are asynchronous).
     If an asynchronous sub-application fails or is cancelled, the map cancels its
-    unfinished siblings and waits for them to exit before propagating the error.
+    unfinished sibling tasks and waits for them to exit before propagating the error.
+    Cancelling a task cannot stop work already running in a thread, for example
+    via ``asyncio.to_thread``. That work can still overlap with a retry.
     """
 
     def __init__(self):
