@@ -624,8 +624,13 @@ class InMemoryPersister(BaseStatePersister):
         self._storage = defaultdict(lambda: defaultdict(list))
 
     def load(
-        self, partition_key: str, app_id: Optional[str], sequence_id: Optional[int] = None, **kwargs
+        self,
+        partition_key: Optional[str],
+        app_id: Optional[str],
+        sequence_id: Optional[int] = None,
+        **kwargs,
     ) -> Optional[PersistedStateData]:
+        partition_key = partition_key or ""
         # If no app_id provided, return None
         if app_id is None:
             return None
@@ -642,7 +647,8 @@ class InMemoryPersister(BaseStatePersister):
         # Return the latest state for this sequence_id, if exists
         return matching_states[-1] if matching_states else None
 
-    def list_app_ids(self, partition_key: str, **kwargs) -> list[str]:
+    def list_app_ids(self, partition_key: Optional[str], **kwargs) -> list[str]:
+        partition_key = partition_key or ""
         return list(self._storage[partition_key].keys())
 
     def save(
@@ -655,9 +661,10 @@ class InMemoryPersister(BaseStatePersister):
         status: Literal["completed", "failed"],
         **kwargs,
     ):
+        partition_key = partition_key or ""
         # Create a PersistedStateData entry
         persisted_state: PersistedStateData = {
-            "partition_key": partition_key or "",
+            "partition_key": partition_key,
             "app_id": app_id,
             "sequence_id": sequence_id,
             "position": position,
@@ -677,8 +684,13 @@ class AsyncInMemoryPersister(AsyncBaseStatePersister):
         self._storage = defaultdict(lambda: defaultdict(list))
 
     async def load(
-        self, partition_key: str, app_id: Optional[str], sequence_id: Optional[int] = None, **kwargs
+        self,
+        partition_key: Optional[str],
+        app_id: Optional[str],
+        sequence_id: Optional[int] = None,
+        **kwargs,
     ) -> Optional[PersistedStateData]:
+        partition_key = partition_key or ""
         # If no app_id provided, return None
         if app_id is None:
             return None
@@ -695,7 +707,8 @@ class AsyncInMemoryPersister(AsyncBaseStatePersister):
         # Return the latest state for this sequence_id, if exists
         return matching_states[-1] if matching_states else None
 
-    async def list_app_ids(self, partition_key: str, **kwargs) -> list[str]:
+    async def list_app_ids(self, partition_key: Optional[str], **kwargs) -> list[str]:
+        partition_key = partition_key or ""
         return list(self._storage[partition_key].keys())
 
     async def save(
@@ -708,9 +721,10 @@ class AsyncInMemoryPersister(AsyncBaseStatePersister):
         status: Literal["completed", "failed"],
         **kwargs,
     ):
+        partition_key = partition_key or ""
         # Create a PersistedStateData entry
         persisted_state: PersistedStateData = {
-            "partition_key": partition_key or "",
+            "partition_key": partition_key,
             "app_id": app_id,
             "sequence_id": sequence_id,
             "position": position,

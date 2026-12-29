@@ -196,6 +196,26 @@ def test_memory_persistence_missing_load_preserves_app_ids(partition_key, has_sa
     assert persistence.load(partition_key, "missing")["state"] == State({"step": 3})
 
 
+@pytest.mark.parametrize("save_partition_key", [None, ""])
+@pytest.mark.parametrize("load_partition_key", [None, ""])
+def test_memory_persistence_none_and_empty_partition_key_are_equivalent(
+    save_partition_key, load_partition_key
+):
+    persistence = InMemoryPersister()
+    persistence.save(
+        save_partition_key, "app_id", 1, "position", State({"key": "value"}), "completed"
+    )
+
+    for partition_key in (None, ""):
+        loaded_state = persistence.load(partition_key, "app_id")
+        assert loaded_state is not None
+        assert loaded_state["partition_key"] == ""
+        assert loaded_state["state"] == State({"key": "value"})
+        assert persistence.load(partition_key, "app_id", 1)["state"] == State({"key": "value"})
+        assert persistence.list_app_ids(partition_key) == ["app_id"]
+    assert persistence.load(load_partition_key, "app_id")["state"] == State({"key": "value"})
+
+
 def test_persistence_is_initialized_false(initializing_persistence):
     assert not initializing_persistence.is_initialized()
 
@@ -435,6 +455,29 @@ async def test_async_persistence_missing_load_preserves_app_ids(
         expected_app_ids + ["missing"]
     )
     assert (await async_persistence.load(partition_key, "missing"))["state"] == State({"step": 3})
+
+
+@pytest.mark.parametrize("save_partition_key", [None, ""])
+@pytest.mark.parametrize("load_partition_key", [None, ""])
+async def test_async_memory_persistence_none_and_empty_partition_key_are_equivalent(
+    async_persistence, save_partition_key, load_partition_key
+):
+    await async_persistence.save(
+        save_partition_key, "app_id", 1, "position", State({"key": "value"}), "completed"
+    )
+
+    for partition_key in (None, ""):
+        loaded_state = await async_persistence.load(partition_key, "app_id")
+        assert loaded_state is not None
+        assert loaded_state["partition_key"] == ""
+        assert loaded_state["state"] == State({"key": "value"})
+        assert (await async_persistence.load(partition_key, "app_id", 1))["state"] == State(
+            {"key": "value"}
+        )
+        assert await async_persistence.list_app_ids(partition_key) == ["app_id"]
+    assert (await async_persistence.load(load_partition_key, "app_id"))["state"] == State(
+        {"key": "value"}
+    )
 
 
 @pytest.mark.parametrize(
