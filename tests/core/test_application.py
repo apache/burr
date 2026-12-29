@@ -3734,6 +3734,56 @@ async def test_astream_result_partial_async_pre_start_stream_failure_ends_only_s
     assert async_failing.post_calls == 0
 
 
+async def test_astream_result_reports_start_failure_while_another_hook_is_waiting():
+    """A failing async ``pre_start_stream`` hook must reach the caller right away.
+
+    If the caller has to release the other hook before it can observe the failure, the two
+    sides wait on each other and the stream hangs.
+    """
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+    failure = RuntimeError("stream setup failed")
+
+    class Waiting(PreStartStreamHookAsync):
+        async def pre_start_stream(self, **kwargs):
+            waiting.set()
+            try:
+                await release.wait()
+            finally:
+                finished.set()
+
+    class Failing(PreStartStreamHookAsync):
+        async def pre_start_stream(self, **kwargs):
+            await waiting.wait()
+            raise failure
+
+    @streaming_action(reads=[], writes=[])
+    async def stream(state: State):
+        yield {"x": 1}, state
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(stream)
+        .with_entrypoint("stream")
+        .with_hooks(Waiting(), Failing())
+        .build()
+    )
+    call = asyncio.create_task(app.astream_result(halt_after=["stream"]))
+    try:
+        # Deadlock watchdog only. asyncio.wait leaves the call untouched.
+        done, _ = await asyncio.wait({call}, timeout=5)
+        assert call in done, "The caller is still waiting for the other hook"
+        with pytest.raises(RuntimeError) as caught:
+            await call
+        assert caught.value is failure
+    finally:
+        release.set()
+        await asyncio.gather(call, return_exceptions=True)
+        if waiting.is_set():
+            await finished.wait()
+
+
 async def test_astream_result_halt_after_run_through_non_streaming():
     action_tracker = CallCaptureTracker()
     stream_event_tracker = StreamEventCaptureTrackerAsync()
