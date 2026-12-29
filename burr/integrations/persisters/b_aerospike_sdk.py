@@ -40,11 +40,12 @@ is idempotent, but async resources cannot reliably be released by garbage
 collection, so applications should explicitly await ``cleanup()`` or use
 ``async with``.
 
-Cancellation propagates as ``asyncio.CancelledError``. As with the synchronous
-implementation, the save stages are not shielded: cancellation after the head
-advance but before membership registration/confirmation can leave that
-application absent from ``list_app_ids`` until any later save of the same
-application. If that was its final save, the application can remain unlisted.
+Cancellation propagates as ``asyncio.CancelledError``. The save stages are not
+shielded. If a save is interrupted after writing the checkpoint but before
+advancing the head, a latest load can recover it by following contiguous
+history. A load does not repair the head or membership. If a save is interrupted
+before registering membership, the application can remain absent from
+``list_app_ids`` until a later save of the same application.
 """
 
 import asyncio
@@ -90,6 +91,7 @@ _STATE_BIN = "state"
 _STATUS_BIN = "status"
 _CREATED_BIN = "created_at"
 
+_MAX_SEQUENCE_ID = 2**63 - 1
 _MAX_WRITE_ATTEMPTS = 3
 _MAX_TAIL_HINTS = 128
 _MEMBERSHIP_BATCH_SIZE = 1000
@@ -467,12 +469,17 @@ class AsyncAerospikeBasePersister(persistence.AsyncBaseStatePersister):
         partition_key = self._normalize_partition_key(partition_key)
         if app_id is None:
             raise ValueError("app_id is required for load")
-        if sequence_id is not None:
-            self._validate_sequence_id(sequence_id)
-
         if sequence_id is None:
             return await self._load_latest(partition_key, app_id)
+        self._validate_sequence_id(sequence_id)
+        return await self._load_checkpoint(partition_key, app_id, sequence_id)
 
+    async def _load_checkpoint(
+        self,
+        partition_key: str,
+        app_id: str,
+        sequence_id: int,
+    ) -> Optional[persistence.PersistedStateData]:
         key_prefix = self.key_prefix
         partition_canonical = self._canonical_partition(partition_key)
         key_prefix_canonical = self._canonical_key_prefix()
@@ -501,27 +508,29 @@ class AsyncAerospikeBasePersister(persistence.AsyncBaseStatePersister):
             self._derive_head_key(key_prefix, partition_key, app_id),
         )
         head_record = await self._read_head(head_key)
-        if head_record is None:
-            return None
-        stored_seq, _ = self._validate_head_identity(
-            head_record,
-            partition_canonical,
-            key_prefix_canonical,
-            app_id,
-        )
-        history_key = self._key(
-            self.history_set,
-            self._derive_history_key(key_prefix, partition_key, app_id, stored_seq),
-        )
-        history_record = await self._read_history(history_key)
-        if history_record is None:
-            raise AsyncAerospikePersistenceConsistencyError(
-                f"Head for app_id={app_id} references missing history sequence {stored_seq}"
+        sequence_id = -1  # Burr starts a new application's history at sequence 0.
+        latest = None
+        if head_record is not None:
+            sequence_id, _ = self._validate_head_identity(
+                head_record,
+                partition_canonical,
+                key_prefix_canonical,
+                app_id,
             )
-        self._validate_history_identity(
-            history_record, partition_canonical, key_prefix_canonical, app_id, stored_seq
-        )
-        return self._build_persisted_data(history_record, partition_key, app_id, stored_seq)
+            latest = await self._load_checkpoint(partition_key, app_id, sequence_id)
+            if latest is None:
+                raise AsyncAerospikePersistenceConsistencyError(
+                    f"Head for app_id={app_id} references missing history sequence {sequence_id}"
+                )
+
+        # A save can write history without advancing the head. Stop at the first gap.
+        while sequence_id < _MAX_SEQUENCE_ID:
+            checkpoint = await self._load_checkpoint(partition_key, app_id, sequence_id + 1)
+            if checkpoint is None:
+                break
+            latest = checkpoint
+            sequence_id += 1
+        return latest
 
     async def _read_membership_batch(self, keys):
         try:
@@ -674,7 +683,7 @@ class AsyncAerospikeBasePersister(persistence.AsyncBaseStatePersister):
             raise ValueError(
                 f"sequence_id must be a 64-bit signed integer, got {sequence_id!r} (type {type(sequence_id).__name__})"
             )
-        if sequence_id < -(2**63) or sequence_id > 2**63 - 1:
+        if sequence_id < -(2**63) or sequence_id > _MAX_SEQUENCE_ID:
             raise ValueError(
                 f"sequence_id {sequence_id} is outside the signed 64-bit integer range"
             )

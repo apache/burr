@@ -521,6 +521,81 @@ async def test_application_builder_requires_initialization_and_resumes():
         assert checkpoint["sequence_id"] == initial_checkpoint["sequence_id"] + 1
 
 
+@pytest.mark.parametrize("has_head", [False, True], ids=["missing-head", "stale-head"])
+async def test_application_resumes_after_cancellation_before_head_advance(
+    persister, monkeypatch, has_head
+):
+    @action(reads=[], writes=["value"])
+    async def record(state: state.State, value: int) -> state.State:
+        return state.update(value=value)
+
+    def builder():
+        return (
+            ApplicationBuilder()
+            .with_actions(record)
+            .with_transitions(("record", "record"))
+            .initialize_from(
+                persister, resume_at_next_action=True, default_state={}, default_entrypoint="record"
+            )
+            .with_state_persister(persister)
+            .with_identifiers(app_id="app", partition_key="pk")
+        )
+
+    await persister.initialize()
+    app = await builder().abuild()
+    if has_head:
+        await app.astep(inputs={"value": 1})
+
+    before_head = asyncio.Event()
+
+    async def pause_before_head(*args, **kwargs):
+        before_head.set()
+        await asyncio.Future()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(persister, "_advance_head", pause_before_head)
+        save = asyncio.create_task(app.astep(inputs={"value": 2}))
+        try:
+            await asyncio.wait_for(before_head.wait(), timeout=5)
+        finally:
+            save.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await save
+
+    resumed = await builder().abuild()
+    assert resumed.sequence_id == int(has_head)
+    assert resumed.state["value"] == 2
+    await resumed.astep(inputs={"value": 3})
+    latest = await persister.load("pk", "app")
+    assert latest["sequence_id"] == int(has_head) + 1
+    assert latest["state"]["value"] == 3
+    assert await persister.list_app_ids("pk") == ["app"]
+
+
+async def test_latest_load_follows_contiguous_history_until_first_gap(persister, monkeypatch):
+    await persister.save("pk", "app", 0, "pos", state.State({"x": 0}), "completed")
+
+    async def cancel_before_head(*args, **kwargs):
+        raise asyncio.CancelledError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(persister, "_advance_head", cancel_before_head)
+        for seq in (1, 2, 4):
+            with pytest.raises(asyncio.CancelledError):
+                await persister.save("pk", "app", seq, "pos", state.State({"x": seq}), "completed")
+
+    latest = await persister.load("pk", "app")
+    assert latest["sequence_id"] == 2
+    assert latest["state"]["x"] == 2
+    assert (await persister.load("pk", "app", 4))["state"]["x"] == 4
+
+
+async def test_latest_load_handles_maximum_sequence_id(persister):
+    sequence_id = 2**63 - 1
+    await persister.save("pk", "app", sequence_id, "pos", state.State({"x": 1}), "completed")
+    assert (await persister.load("pk", "app"))["sequence_id"] == sequence_id
+
+
 @pytest.mark.parametrize("cli", [True, False], ids=["cli", "interactive"])
 async def test_async_chatbot_reports_pending_response_before_new_prompt(
     persister, monkeypatch, capsys, cli

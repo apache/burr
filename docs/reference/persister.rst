@@ -208,6 +208,13 @@ persister across tasks on the event loop that connected the cluster, including
 when injecting an existing cluster. Close owned clusters on that loop with
 ``await cleanup()`` or ``async with``. Injected clusters remain caller-owned.
 
+If an async save is interrupted after writing a checkpoint but before updating
+the head, loading the latest state checks for consecutive checkpoints beyond
+the head, or starts at sequence 0 if no head exists. It stops at the first
+missing checkpoint, so a normal latest load makes one extra primary-key read.
+The load does not update the head or application listing; a subsequent
+successful save does that. Explicit sequence lookups are unchanged.
+
 .. _asyncredisref:
 
 .. autoclass:: burr.integrations.persisters.b_redis.AsyncRedisBasePersister
