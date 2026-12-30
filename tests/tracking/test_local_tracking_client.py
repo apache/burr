@@ -699,6 +699,7 @@ def test_local_tracking_client_copy():
 
 @pytest.mark.parametrize("partition_key", [None, "user_1"])
 def test_local_backend_list_apps_only_counts_steps_for_the_page(tmp_path, partition_key):
+    pytest.importorskip("aiofiles")
     from burr.tracking.server.backend import LocalBackend
 
     for i in range(10):
