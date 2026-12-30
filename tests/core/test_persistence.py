@@ -61,6 +61,25 @@ def test_persistence_saves_and_loads_state(persistence):
     assert loaded_state["state"] == State({"key": "value"})
 
 
+@pytest.mark.parametrize("sequence_id", [None, 7])
+def test_load_latest_position_within_sequence(initializing_persistence, sequence_id):
+    """Resume from the newest checkpoint even when positions share a sequence ID."""
+    store = initializing_persistence
+    store.initialize()
+    for position in ("draft", "final", "review"):
+        store.save("pk", "app", 7, position, State({"step": position}), "completed")
+    store.save("pk", "app", 6, "other", State({}), "completed")
+    # The last insertion for sequence 7 is backdated. Only draft and final tie.
+    store.connection.execute(
+        "UPDATE test_table SET created_at = CASE position "
+        "WHEN 'review' THEN '2025-01-01' ELSE '2026-01-01' END"
+    )
+
+    checkpoint = store.load("pk", "app", sequence_id)
+    assert checkpoint["position"] == "final"
+    assert checkpoint["state"] == State({"step": "final"})
+
+
 def test_persistence_returns_none_when_no_state(persistence):
     if hasattr(persistence, "initialize"):
         persistence.initialize()
