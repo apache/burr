@@ -4149,6 +4149,26 @@ def test_application_builder_initialize_does_not_allow_state_setting():
         )
 
 
+@pytest.mark.parametrize(
+    "fork_kwargs",
+    [
+        {"fork_from_sequence_id": 0},
+        {"fork_from_sequence_id": 3},
+        {"fork_from_partition_key": "user_1"},
+    ],
+)
+def test_application_builder_initialize_requires_fork_from_app_id(fork_kwargs):
+    # Sequence IDs start at 0, so forking from the first step must not be mistaken for "not set"
+    with pytest.raises(ValueError, match="you must also set fork_from_app_id"):
+        ApplicationBuilder().initialize_from(
+            DevNullPersister(),
+            resume_at_next_action=True,
+            default_state={},
+            default_entrypoint="foo",
+            **fork_kwargs,
+        )
+
+
 class BrokenPersister(BaseStatePersister):
     """Broken persistor."""
 
