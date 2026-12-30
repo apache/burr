@@ -78,6 +78,7 @@ def test_state_append():
     state = State({"foo": ["bar"]})
     appended = state.append(foo="baz")
     assert appended.get_all() == {"foo": ["bar", "baz"]}
+    assert state["foo"] == ["bar"]
 
 
 def test_state_extend():
@@ -102,6 +103,21 @@ def test_state_update():
     state = State({"foo": "bar", "baz": "qux"})
     updated = state.update(foo="baz")
     assert updated.get_all() == {"foo": "baz", "baz": "qux"}
+
+
+def test_update_can_replace_a_generator():
+    state = State({"tokens": (token for token in ["a", "b"])})
+    updated = state.update(tokens="ab")
+    assert updated["tokens"] == "ab"
+    assert list(state["tokens"]) == ["a", "b"]
+
+
+@pytest.mark.parametrize("selection", [{"delete": ["tokens"]}, {"keep": ["count"]}])
+def test_wipe_can_drop_a_generator(selection):
+    state = State({"tokens": (token for token in ["a", "b"]), "count": 2})
+    wiped = state.wipe(**selection)
+    assert wiped.get_all() == {"count": 2}
+    assert list(state["tokens"]) == ["a", "b"]
 
 
 def test_state_init():
