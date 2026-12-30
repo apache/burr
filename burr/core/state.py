@@ -232,6 +232,8 @@ class IncrementFields(StateDelta):
         for write_key in self.writes():
             if write_key in input_state and not isinstance(input_state[write_key], int):
                 incorrect_types[write_key] = type(input_state[write_key])
+            if not isinstance(self.values[write_key], int):
+                incorrect_types.setdefault(write_key, type(self.values[write_key]))
         if incorrect_types:
             raise ValueError(
                 f"Cannot increment non-integer values: {incorrect_types}. "
