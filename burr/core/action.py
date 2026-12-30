@@ -60,6 +60,24 @@ from burr.core.state import State
 logger = logging.getLogger(__name__)
 
 
+def _get_class_source(cls: type) -> str:
+    """Before Python 3.13, ``inspect.getsource`` parses the whole module each time it is given a
+    class. Trackers ask for it whenever they log a new application's graph, so keep the result.
+
+    It is kept on the class itself, so it belongs to that exact class and goes away with it.
+
+    :param cls: Class to get the source of
+    :return: The source code of the class
+    """
+    # Look only at the class's own attributes: a subclass must not get its parent's source
+    source = cls.__dict__.get("_burr_class_source")
+    if source is None:
+        source = inspect.getsource(cls)
+        with contextlib.suppress(Exception):  # a metaclass can reject new attributes
+            cls._burr_class_source = source
+    return source
+
+
 def _validate_declared_reads(fn: Callable, declared_reads: list[str]) -> None:
     if not declared_reads:
         return
@@ -365,7 +383,7 @@ class Action(Function, Reducer, abc.ABC):
         but can be overwritten." Override if you want debugging/tracking
         to display a different source"""
         try:
-            return inspect.getsource(self.__class__)
+            return _get_class_source(self.__class__)
         except Exception:
             return "No source available"
 
