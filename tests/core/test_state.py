@@ -145,6 +145,23 @@ def test_state_increment_validate_failure():
         state.increment(foo="baz", bar="qux")
 
 
+@pytest.mark.parametrize(
+    "operation,kwargs,match",
+    [
+        ("append", {"tokens": "c"}, "non-appendable"),
+        ("extend", {"tokens": ["c"]}, "non-extendable"),
+        ("increment", {"tokens": 1}, "non-integer"),
+    ],
+)
+def test_state_validate_failure_for_uncopyable_value(operation, kwargs, match):
+    # Validation must run before the deepcopy of read fields, otherwise an
+    # uncopyable value (e.g. a generator) raises a pickle TypeError instead
+    # of the validation ValueError.
+    state = State({"tokens": (token for token in ["a", "b"])})
+    with pytest.raises(ValueError, match=match):
+        getattr(state, operation)(**kwargs)
+
+
 def test_field_level_serde():
     def my_field_serializer(value: str, **kwargs) -> dict:
         serde_value = f"serialized_{value}"
