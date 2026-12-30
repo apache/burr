@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import os
 import pickle
+import threading
 
 import pytest
 import redis
@@ -287,13 +288,13 @@ def test_save_same_sequence_id_twice_raises_and_keeps_first(redis_persister):
 
 
 def test_concurrent_save_same_sequence_id_only_one_wins(redis_persister):
-    import threading
-
     results = []
+    barrier = threading.Barrier(2)
 
     def save(value):
         persister = RedisBasePersister.from_values(host="localhost", port=6379, db=0)
         try:
+            barrier.wait()  # release both threads into save() together
             persister.save("pk", "app_id", 1, "pos", state.State({"a": value}), "completed")
             results.append(("saved", value))
         except ValueError:
@@ -405,3 +406,93 @@ async def test_async_save_lost_reply_after_execute_is_not_reported_as_already_ex
     await async_redis_persister.save("pk", "app_id", 1, "pos", state.State({"a": 1}), "completed")
     data = await async_redis_persister.load("pk", "app_id", 1)
     assert data["state"].get_all() == {"a": 1}
+
+
+async def test_async_concurrent_save_same_sequence_id_only_one_wins(async_redis_persister):
+    async def save(value):
+        persister = AsyncRedisBasePersister.from_values(host="localhost", port=6379, db=1)
+        try:
+            await persister.save("pk", "app_id", 1, "pos", state.State({"a": value}), "completed")
+            return ("saved", value)
+        except ValueError:
+            return ("exists", value)
+        finally:
+            await persister.cleanup()
+
+    results = await asyncio.gather(save(1), save(2))
+    assert sorted(outcome for outcome, _ in results) == ["exists", "saved"]
+    winner = next(value for outcome, value in results if outcome == "saved")
+    data = await async_redis_persister.load("pk", "app_id", 1)
+    assert data["state"].get_all() == {"a": winner}
+
+
+def test_save_retry_limit_reraises_watch_error(redis_persister, monkeypatch):
+    """A WatchError that never resolves (nothing stored, EXEC never lands) must
+    give up after a bounded number of attempts instead of spinning forever."""
+    from burr.integrations.persisters.b_redis import _SAVE_MAX_ATTEMPTS
+
+    original_pipeline = redis_persister.connection.pipeline
+    attempts = []
+
+    class AlwaysWatchErrorPipeline:
+        def __init__(self, pipe):
+            self._pipe = pipe
+
+        def __enter__(self):
+            self._pipe.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._pipe.__exit__(*exc)
+
+        def __getattr__(self, name):
+            return getattr(self._pipe, name)
+
+        def execute(self):
+            attempts.append(1)
+            raise redis.WatchError
+
+    monkeypatch.setattr(
+        redis_persister.connection,
+        "pipeline",
+        lambda: AlwaysWatchErrorPipeline(original_pipeline()),
+    )
+    with pytest.raises(redis.WatchError):
+        redis_persister.save("pk", "app_id", 1, "pos", state.State({"a": 1}), "completed")
+    assert len(attempts) == _SAVE_MAX_ATTEMPTS
+
+
+async def test_async_save_retry_limit_reraises_watch_error(async_redis_persister, monkeypatch):
+    from burr.integrations.persisters.b_redis import _SAVE_MAX_ATTEMPTS
+
+    original_pipeline = async_redis_persister.connection.pipeline
+    attempts = []
+
+    class AlwaysWatchErrorPipeline:
+        def __init__(self, pipe):
+            self._pipe = pipe
+
+        async def __aenter__(self):
+            await self._pipe.__aenter__()
+            return self
+
+        async def __aexit__(self, *exc):
+            return await self._pipe.__aexit__(*exc)
+
+        def __getattr__(self, name):
+            return getattr(self._pipe, name)
+
+        async def execute(self):
+            attempts.append(1)
+            raise redis.WatchError
+
+    monkeypatch.setattr(
+        async_redis_persister.connection,
+        "pipeline",
+        lambda: AlwaysWatchErrorPipeline(original_pipeline()),
+    )
+    with pytest.raises(redis.WatchError):
+        await async_redis_persister.save(
+            "pk", "app_id", 1, "pos", state.State({"a": 1}), "completed"
+        )
+    assert len(attempts) == _SAVE_MAX_ATTEMPTS

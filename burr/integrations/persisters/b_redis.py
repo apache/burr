@@ -26,12 +26,17 @@ except ImportError as e:
 
 import json
 import logging
+import uuid
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
 from burr.core import persistence, state
 
 logger = logging.getLogger(__name__)
+
+# Upper bound on WATCH/EXEC retries in save(): a WatchError with nothing stored
+# (flapping connection, concurrent eviction) must not spin forever.
+_SAVE_MAX_ATTEMPTS = 10
 
 
 def add_namespace_to_partition_key(partition_key: str, namespace: Optional[str] = None) -> str:
@@ -52,6 +57,9 @@ class RedisBasePersister(persistence.BaseStatePersister):
 
     Note: We didn't create the right constructor for the initial implementation of the RedisPersister class,
     so this is an attempt to fix that in a backwards compatible way.
+
+    Requires Redis >= 6.2: save() keeps the latest-checkpoint pointer monotonic
+    with ``ZADD GT``, which older servers reject with a syntax error.
     """
 
     PARTITION_KEY_DEFAULT = ""
@@ -191,6 +199,10 @@ class RedisBasePersister(persistence.BaseStatePersister):
             "state": json_state,
             "status": status,
             "created_at": datetime.now(timezone.utc).isoformat(),
+            # Unique per save() call, unlike the wall-clock created_at: lets the
+            # WatchError handler tell "our transaction went through but its reply
+            # was lost" apart from a concurrent save of the same sequence_id.
+            "write_token": uuid.uuid4().hex,
         }
         if isinstance(self.connection, redis.cluster.RedisCluster):
             # A cluster pipeline can't watch(), and a transaction only takes keys of one
@@ -210,7 +222,7 @@ class RedisBasePersister(persistence.BaseStatePersister):
         # sorted set, so a save cut off between the two writes would leave a resumed
         # app repeating a step that can't be saved again. GT keeps the pointer
         # monotonic when an older sequence_id is saved after a newer one.
-        while True:
+        for attempt in range(_SAVE_MAX_ATTEMPTS):
             try:
                 with self.connection.pipeline() as pipe:
                     pipe.watch(key)
@@ -224,14 +236,16 @@ class RedisBasePersister(persistence.BaseStatePersister):
             except redis.WatchError:
                 # WatchError also fires when the connection drops while watching, so
                 # only report "already exists" if someone else's checkpoint is really
-                # there; otherwise retry the save. If the stored created_at is ours,
+                # there; otherwise retry the save. If the stored write_token is ours,
                 # the transaction went through and only its reply was lost, so the
                 # save succeeded.
-                stored = self.connection.hget(key, "created_at")
-                if stored in (mapping["created_at"], mapping["created_at"].encode()):
+                stored = self.connection.hget(key, "write_token")
+                if stored in (mapping["write_token"], mapping["write_token"].encode()):
                     return
                 if stored is not None:
                     raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
+                if attempt == _SAVE_MAX_ATTEMPTS - 1:
+                    raise
 
     def cleanup(self):
         """Closes the connection to the database."""
@@ -275,6 +289,9 @@ class AsyncRedisBasePersister(persistence.AsyncBaseStatePersister):
 
     This class is responsible for async persisting state data to a Redis database.
     It inherits from the AsyncBaseStatePersister class.
+
+    Requires Redis >= 6.2: save() keeps the latest-checkpoint pointer monotonic
+    with ``ZADD GT``, which older servers reject with a syntax error.
     """
 
     PARTITION_KEY_DEFAULT = ""
@@ -414,6 +431,10 @@ class AsyncRedisBasePersister(persistence.AsyncBaseStatePersister):
             "state": json_state,
             "status": status,
             "created_at": datetime.now(timezone.utc).isoformat(),
+            # Unique per save() call, unlike the wall-clock created_at: lets the
+            # WatchError handler tell "our transaction went through but its reply
+            # was lost" apart from a concurrent save of the same sequence_id.
+            "write_token": uuid.uuid4().hex,
         }
         if isinstance(self.connection, aredis.cluster.RedisCluster):
             # Cluster path, see RedisBasePersister.save().
@@ -425,7 +446,7 @@ class AsyncRedisBasePersister(persistence.AsyncBaseStatePersister):
                 await pipe.execute()
             return
         # Watch + one transaction, see RedisBasePersister.save().
-        while True:
+        for attempt in range(_SAVE_MAX_ATTEMPTS):
             try:
                 async with self.connection.pipeline() as pipe:
                     await pipe.watch(key)
@@ -437,13 +458,15 @@ class AsyncRedisBasePersister(persistence.AsyncBaseStatePersister):
                     await pipe.execute()
                 return
             except redis.WatchError:
-                # See RedisBasePersister.save(): a stored created_at matching ours
+                # See RedisBasePersister.save(): a stored write_token matching ours
                 # means the transaction went through and only its reply was lost.
-                stored = await self.connection.hget(key, "created_at")
-                if stored in (mapping["created_at"], mapping["created_at"].encode()):
+                stored = await self.connection.hget(key, "write_token")
+                if stored in (mapping["write_token"], mapping["write_token"].encode()):
                     return
                 if stored is not None:
                     raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
+                if attempt == _SAVE_MAX_ATTEMPTS - 1:
+                    raise
 
     async def cleanup(self):
         """Closes the connection to the database."""
