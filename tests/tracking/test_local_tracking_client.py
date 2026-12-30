@@ -687,6 +687,56 @@ def test_that_we_can_read_write_local_tracker(tmp_path):
         app.run(halt_after=["state_2"])
 
 
+@pytest.mark.parametrize("sequence_id, expected_n, max_parsed", [(None, 21, 2), (18, 19, 6)])
+def test_load_only_parses_log_lines_after_the_requested_step(
+    tmp_path, monkeypatch, sequence_id, expected_n, max_parsed
+):
+    @action(reads=["n"], writes=["n"])
+    def increment(state: State) -> State:
+        return state.update(n=state["n"] + 1)
+
+    tracker = LocalTrackingClient(project="project", storage_dir=str(tmp_path))
+    app = (
+        ApplicationBuilder()
+        .with_actions(increment)
+        .with_transitions(("increment", "increment", expr("n < 21")))
+        .with_entrypoint("increment")
+        .with_state(n=0)
+        .with_identifiers(app_id="app")
+        .with_tracker(tracker)
+        .build()
+    )
+    for _ in range(21):
+        app.step()
+
+    parsed = []
+    loads = json.loads
+    monkeypatch.setattr(
+        "burr.tracking.client.json.loads", lambda line: parsed.append(line) or loads(line)
+    )
+    loaded = tracker.load(partition_key=None, app_id="app", sequence_id=sequence_id)
+
+    assert loaded["state"]["n"] == expected_n
+    assert loaded["sequence_id"] == expected_n - 1
+    assert len(parsed) <= max_parsed
+
+
+def test_load_uses_the_last_entry_with_the_requested_sequence_id(tmp_path):
+    app_dir = tmp_path / "project" / "app"
+    app_dir.mkdir(parents=True)
+    entries = [
+        dict(type="end_entry", sequence_id=i, action="a", state={"n": n}, exception=None)
+        for n, i in enumerate([0, 1, 1, 2])
+    ]
+    log = "".join(json.dumps(entry) + "\n" for entry in entries)
+    (app_dir / "log.jsonl").write_text(log, encoding="utf-8")
+
+    tracker = LocalTrackingClient(project="project", storage_dir=str(tmp_path))
+    loaded = tracker.load(partition_key=None, app_id="app", sequence_id=1)
+
+    assert loaded["state"]["n"] == 2
+
+
 def test_local_tracking_client_copy():
     """Tests tracking client .copy() method for serialization/parallelism.
     Internal-facing contracts but we want coverage here."""

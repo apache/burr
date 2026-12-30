@@ -624,22 +624,15 @@ class LocalTrackingClient(
             json_lines = f.readlines()
         if len(json_lines) == 0:
             return None  # in this case we have not logged anything yet
-        # load as JSON
-        json_lines = [json.loads(js_line) for js_line in json_lines]
-        # filter to only end_entry
+        # An end_entry holds the full state, so parse from the end and stop at the one we want:
+        # the last end_entry, or the last one with the requested sequence_id
         line = None
-        if sequence_id is None:
-            # get the last one, we want to start at the end
-            for _line in reversed(json_lines):
-                if _line["type"] == "end_entry":
-                    sequence_id = _line["sequence_id"]
-                    line = _line
-                    break
-        else:
-            for js_line in json_lines:
-                if js_line["type"] == "end_entry":
-                    if js_line["sequence_id"] == sequence_id:
-                        line = js_line
+        for json_line in reversed(json_lines):
+            candidate = json.loads(json_line)
+            if candidate["type"] == "end_entry" and sequence_id in (None, candidate["sequence_id"]):
+                line = candidate
+                sequence_id = candidate["sequence_id"]
+                break
 
         if line is None:
             raise ValueError(
