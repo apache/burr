@@ -607,6 +607,14 @@ against an allowlist at call time, and then <em>interprets</em> the validated tr
 <p>Use <code class="docutils literal notranslate"><span class="pre">safe_expr</span></code> when the expression string comes from a less-trusted source –
 for example a dashboard rule editor, a YAML-driven graph definition, or any user
 input. Use <code class="docutils literal notranslate"><span class="pre">expr</span></code> when the expression is authored by a developer and checked in.</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>Restricting syntax does not limit CPU or memory consumption. Expressions
+such as large exponentiations or string repetitions can exhaust resources.
+Applications accepting untrusted expressions must enforce their own resource
+limits, for example by evaluating them in an isolated worker with time and
+memory limits. Do not rely on <code class="docutils literal notranslate"><span class="pre">safe_expr</span></code> alone to prevent denial of service.</p>
+</div>
 <p>The allowed grammar is intentionally small:</p>
 <ul class="simple">
 <li><p>Constants: <code class="docutils literal notranslate"><span class="pre">int</span></code>, <code class="docutils literal notranslate"><span class="pre">float</span></code>, <code class="docutils literal notranslate"><span class="pre">str</span></code>, <code class="docutils literal notranslate"><span class="pre">bool</span></code>, <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p></li>

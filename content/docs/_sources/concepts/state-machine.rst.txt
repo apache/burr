@@ -60,17 +60,22 @@ There are four APIs for executing an application.
 ``step``/``astep``
 ------------------
 
-Returns the tuple of the action, the result of that action, and the new state. Call this if you want to run the application step-by-step.
+Use ``step()`` to run one action at a time. It returns a tuple containing the action, its result, and the new state.
+If there is no next action, it returns ``None``. Check the return value before unpacking it.
 
 .. code-block:: python
 
-    action, result, state = application.step()
+    step_result = application.step()
+    if step_result is not None:
+        action, result, state = step_result
 
-If you're in an async context, you can run `astep` instead:
+In an async context, ``await application.astep()`` returns the same tuple or ``None``.
 
 .. code-block:: python
 
-    action, result, state = await application.astep()
+    step_result = await application.astep()
+    if step_result is not None:
+        action, result, state = step_result
 
 
 Step can also take in ``inputs`` as a dictionary, which will be passed to the action's run function as keyword arguments.
@@ -80,7 +85,9 @@ the control flow is meant to be interrupted to allow for the user to provide inp
 
 .. code-block:: python
 
-    action, result, state = application.step(inputs={"prompt": input()})
+    step_result = application.step(inputs={"prompt": input()})
+    if step_result is not None:
+        action, result, state = step_result
 
 ``iterate``/``aiterate``
 ------------------------
