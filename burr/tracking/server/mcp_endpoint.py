@@ -64,6 +64,8 @@ def _clip(value: Any, max_chars: Optional[int]) -> Any:
     """Keeps large values from flooding the assistant's context. ``None`` means no limit."""
     if max_chars is None:
         return value
+    if max_chars < 0:
+        raise ValueError(f"max_chars must be non-negative, got {max_chars}")
     text = json.dumps(value, default=str)
     if len(text) <= max_chars:
         return value
@@ -102,6 +104,8 @@ def create_mcp_server(
     server = MCPServer("burr", instructions=instructions)
 
     def _max_chars(requested: Optional[int]) -> Optional[int]:
+        if requested is not None and requested < 0:
+            raise ToolError(f"max_chars must be non-negative, got {requested}")
         if max_chars_limit is None:
             return requested
         return max_chars_limit if requested is None else min(requested, max_chars_limit)
