@@ -349,6 +349,20 @@ def _close_action_generator(
         )
 
 
+def _log_startup_cleanup_failure(action_name: str, in_flight: BaseException) -> None:
+    """Logs a cleanup error raised while a startup failure is already propagating.
+
+    The cleanup of an adapter that did initialize runs while the startup failure is on its
+    way out. A cleanup error must not replace it: the cleanup error is logged instead and
+    the original startup failure keeps propagating."""
+    logger.warning(
+        "Cleanup of the partially started stream for action '%s' raised while handling %r",
+        action_name,
+        in_flight,
+        exc_info=True,
+    )
+
+
 async def _aclose_action_generator(
     generator: AsyncGenerator, action_name: str, in_flight: Optional[BaseException]
 ) -> None:
@@ -1716,13 +1730,16 @@ class Application(Generic[ApplicationStateType]):
                     partition_key=self._partition_key,
                 )
             elif started_stream_adapters:
-                LifecycleAdapterSet(*started_stream_adapters).call_all_lifecycle_hooks_sync(
-                    "post_end_stream",
-                    action=next_action.name,
-                    sequence_id=self.sequence_id,
-                    app_id=self._uid,
-                    partition_key=self._partition_key,
-                )
+                try:
+                    LifecycleAdapterSet(*started_stream_adapters).call_all_lifecycle_hooks_sync(
+                        "post_end_stream",
+                        action=next_action.name,
+                        sequence_id=self.sequence_id,
+                        app_id=self._uid,
+                        partition_key=self._partition_key,
+                    )
+                except Exception:
+                    _log_startup_cleanup_failure(next_action.name, e)
             raise
         return next_action, StreamingResultContainer(
             generator, self._state, process_result, callback
@@ -2011,15 +2028,18 @@ class Application(Generic[ApplicationStateType]):
                     partition_key=self._partition_key,
                 )
             elif started_stream_adapters:
-                await LifecycleAdapterSet(
-                    *started_stream_adapters
-                ).call_all_lifecycle_hooks_sync_and_async(
-                    "post_end_stream",
-                    action=next_action.name,
-                    sequence_id=self.sequence_id,
-                    app_id=self._uid,
-                    partition_key=self._partition_key,
-                )
+                try:
+                    await LifecycleAdapterSet(
+                        *started_stream_adapters
+                    ).call_all_lifecycle_hooks_sync_and_async(
+                        "post_end_stream",
+                        action=next_action.name,
+                        sequence_id=self.sequence_id,
+                        app_id=self._uid,
+                        partition_key=self._partition_key,
+                    )
+                except Exception:
+                    _log_startup_cleanup_failure(next_action.name, e)
             raise
         return next_action, AsyncStreamingResultContainer(
             generator, self._state, process_result, callback

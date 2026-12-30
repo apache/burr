@@ -3678,6 +3678,62 @@ async def test_stream_result_partial_pre_start_stream_failure_ends_only_started_
     assert post_end_only.calls == 0
 
 
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+async def test_stream_result_preserves_startup_error_when_cleanup_fails(is_async: bool):
+    """A failing ``post_end_stream`` cleanup must not replace the startup error.
+
+    The cleanup of an adapter that did initialize runs while the startup failure is
+    already propagating. If that cleanup raises, the caller must still receive the
+    original startup error -- the cleanup error is logged instead.
+    """
+    startup_error = RuntimeError("startup failure")
+
+    class Started(PreStartStreamHook, PostEndStreamHook):
+        def __init__(self):
+            self.cleanup_calls = 0
+
+        def pre_start_stream(self, *, action, sequence_id, app_id, partition_key, **future_kwargs):
+            pass
+
+        def post_end_stream(self, *, action, sequence_id, app_id, partition_key, **future_kwargs):
+            self.cleanup_calls += 1
+            raise ArithmeticError("cleanup failure")
+
+    class Failing(PreStartStreamHook):
+        def pre_start_stream(self, *, action, sequence_id, app_id, partition_key, **future_kwargs):
+            raise startup_error
+
+    if is_async:
+
+        @streaming_action(reads=[], writes=[])
+        async def act(state: State):
+            yield {"chunk": "a"}, state
+
+    else:
+
+        @streaming_action(reads=[], writes=[])
+        def act(state: State):
+            yield {"chunk": "a"}, state
+
+    started = Started()
+    app = (
+        ApplicationBuilder()
+        .with_actions(act)
+        .with_entrypoint("act")
+        .with_hooks(started, Failing())
+        .build()
+    )
+
+    with pytest.raises(RuntimeError) as caught:
+        if is_async:
+            await app.astream_result(halt_after=["act"])
+        else:
+            app.stream_result(halt_after=["act"])
+
+    assert caught.value is startup_error
+    assert started.cleanup_calls == 1
+
+
 async def test_astream_result_partial_async_pre_start_stream_failure_ends_only_started_adapters():
     """When sync and async ``pre_start_stream`` hooks partially succeed before an async hook
     raises, every adapter that completed ``pre_start_stream`` (sync and async) gets
