@@ -433,7 +433,7 @@ class GraphBuilder:
         all_actions = set(actions_by_name.keys())
         _validate_transitions(self.transitions, all_actions)
         return Graph(
-            actions=self.actions,
+            actions=list(self.actions),
             transitions=[
                 Transition(
                     from_=actions_by_name[from_],

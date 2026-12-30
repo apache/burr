@@ -277,3 +277,17 @@ def test_get_actions_by_tag():
     assert len(graph.get_actions_by_tag("tag3")) == 1
     with pytest.raises(ValueError, match="not found"):
         graph.get_actions_by_tag("tag4")
+
+
+def test_graph_builder_reuse_does_not_mutate_built_graph():
+    builder = GraphBuilder().with_actions(first=Result("value"))
+    old_graph = builder.build()
+    builder.with_actions(second=Result("value")).with_transitions(("first", "second"))
+    new_graph = builder.build()
+
+    assert [action.name for action in old_graph.actions] == ["first"]
+    assert old_graph.transitions == []
+    with pytest.raises(ValueError, match="not found"):
+        old_graph.get_action("second")
+    assert [action.name for action in new_graph.actions] == ["first", "second"]
+    assert new_graph.get_action("second").name == "second"
