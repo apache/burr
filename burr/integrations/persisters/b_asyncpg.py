@@ -324,25 +324,30 @@ class AsyncPostgreSQLPersister(persistence.AsyncBaseStatePersister, BaseCopyable
         conn, acquired = await self._get_connection()
         try:
             row = None
+            # Within one sequence_id, several positions can exist (the primary key
+            # includes position), so break ties by created_at and then by ctid --
+            # Postgres has no rowid, and ctid approximates insertion order for this
+            # append-mostly table. This mirrors the SQLite persisters' ordering.
             if app_id is None:
                 # get latest for all app_ids
                 query = (
                     f"SELECT position, state, sequence_id, app_id, created_at, status FROM {self.table_name} "
                     "WHERE partition_key = $1 "
-                    f"ORDER BY CREATED_AT DESC LIMIT 1"
+                    f"ORDER BY created_at DESC, ctid DESC LIMIT 1"
                 )
                 row = await conn.fetchrow(query, partition_key)
             elif sequence_id is None:
                 query = (
                     f"SELECT position, state, sequence_id, app_id, created_at, status FROM {self.table_name} "
                     "WHERE partition_key = $1 AND app_id = $2 "
-                    f"ORDER BY sequence_id DESC LIMIT 1"
+                    f"ORDER BY sequence_id DESC, created_at DESC, ctid DESC LIMIT 1"
                 )
                 row = await conn.fetchrow(query, partition_key, app_id)
             else:
                 query = (
                     f"SELECT position, state, sequence_id, app_id, created_at, status FROM {self.table_name} "
                     "WHERE partition_key = $1 AND app_id = $2 AND sequence_id = $3 "
+                    f"ORDER BY created_at DESC, ctid DESC LIMIT 1"
                 )
                 row = await conn.fetchrow(
                     query,
