@@ -17,6 +17,7 @@
 
 # try to import to serialize Pydantic Objects
 import importlib
+import json
 import re
 import uuid
 import warnings
@@ -79,8 +80,10 @@ def _to_json_types(value: Any) -> Any:
             key = _to_json_types(k)
             # A list can't be a key, so a tuple or an Enum with a tuple as value stays as it is.
             result[k if isinstance(key, (list, dict)) else key] = _to_json_types(v)
-        # Two keys can become the same text. Then keep both, so that persisters reject them.
-        return result if len(result) == len(value) else value
+        # JSON turns keys into text, so two keys such as 1 and "1" can become one. Then return the
+        # dict unchanged, so that converting it doesn't hide the error that persisters raise.
+        texts = {json.dumps(k) if k is None or isinstance(k, (int, float)) else k for k in result}
+        return result if len(texts) == len(value) else value
     if isinstance(value, (list, tuple, set, frozenset, deque)):
         return [_to_json_types(item) for item in value]
     if hasattr(value, "get_secret_value"):

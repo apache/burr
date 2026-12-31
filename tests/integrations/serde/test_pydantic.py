@@ -184,6 +184,10 @@ class Move(enum.Enum):
     UP = (0, 1)
 
 
+class Level(enum.Enum):
+    ONE = 1
+
+
 class Message(BaseModel):
     sent_at: datetime.datetime
 
@@ -374,6 +378,9 @@ SECRET = SecretStr("hunter2")
         {frozenset([1]): 2},
         {Move.UP: 1},
         {UID: 1, str(UID): 2},
+        {Level.ONE: 1, "1": 2},
+        {1: SENT_AT, "1": SENT_AT},
+        {None: SENT_AT, "null": SENT_AT},
         iter([1]),
         b"text",
         re.compile("stop", re.IGNORECASE),
