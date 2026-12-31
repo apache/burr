@@ -104,3 +104,54 @@ def test_envelope_without_imported_deserializer_still_raises():
 
     assert "some.serde.that.is.not.imported" in str(exc_info.value)
     assert "imported" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        (1, "a"),
+        (),
+        {"x", "y"},
+        set(),
+        frozenset({1, 2}),
+        frozenset(),
+        [(1, 2), {"a", "b"}],
+        {"pair": (1, "a"), "tags": {"x", "y"}, "frozen": frozenset({3})},
+        ((1, 2), (3,)),
+        {(1, 2), (3, 4)},
+        frozenset({(1, 2)}),
+        ({"a"}, frozenset({"b"})),
+        {KEY: "hello", "pair": (1, 2)},
+    ],
+)
+def test_tuple_set_frozenset_round_trip(value):
+    """Tuples/sets/frozensets restore their exact type, including nested."""
+    restored = deserialize(serialize(value))
+
+    assert restored == value
+    assert type(restored) is type(value)
+
+
+def test_tuple_set_frozenset_serialize_to_envelopes():
+    assert serialize((1, "a")) == {KEY: "burr.tuple", "value": [1, "a"]}
+    assert serialize({"b", "a"}) == {KEY: "burr.set", "value": ["a", "b"]}
+    assert serialize(frozenset({2, 1})) == {KEY: "burr.frozenset", "value": [1, 2]}
+
+
+def test_set_serialization_is_order_independent():
+    assert serialize({"x", "y", "z"}) == serialize({"z", "y", "x"})
+
+
+def test_state_with_tuple_and_set_round_trips():
+    state = State({"pair": (1, "a"), "tags": {"x", "y"}, "nested": [(1, 2)]})
+
+    restored = State.deserialize(state.serialize())
+
+    assert restored.get_all() == {"pair": (1, "a"), "tags": {"x", "y"}, "nested": [(1, 2)]}
+
+
+def test_previously_stored_string_values_still_read_back_as_strings():
+    """Payloads written before tuple/set support stored them as str()."""
+    restored = State.deserialize({"pair": "(1, 'a')", "tags": "{'x', 'y'}"})
+
+    assert restored.get_all() == {"pair": "(1, 'a')", "tags": "{'x', 'y'}"}
