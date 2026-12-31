@@ -24,7 +24,13 @@ KEY = "__burr_serde__"
 # `deserialize` fails -- or dispatches to an unrelated deserializer -- when the
 # value is read back.
 ESCAPED_DICT = "burr.dict"
-# Key an escaped dictionary stores its contents under.
+# Markers for the plain containers JSON cannot represent natively. They are
+# wrapped in an envelope (like ESCAPED_DICT) so deserialize can restore the
+# exact type instead of the str() the default serializer used to produce.
+TUPLE = "burr.tuple"
+SET = "burr.set"
+FROZENSET = "burr.frozenset"
+# Key an envelope stores its contents under.
 PAYLOAD_KEY = "value"
 
 
@@ -138,3 +144,40 @@ def deserialize_escaped_dict(value: dict, **kwargs) -> dict[str, Any]:
 @serialize.register(list)
 def serialize_list(value: list, **kwargs) -> list[Any]:
     return [serialize(v, **kwargs) for v in value]
+
+
+@serialize.register(tuple)
+def serialize_tuple(value: tuple, **kwargs) -> dict[str, Any]:
+    return {KEY: TUPLE, PAYLOAD_KEY: [serialize(v, **kwargs) for v in value]}
+
+
+@deserializer.register(TUPLE)
+def deserialize_tuple(value: dict, **kwargs) -> tuple:
+    return tuple(deserialize(v, **kwargs) for v in value[PAYLOAD_KEY])
+
+
+def _serialize_set(value, marker: str, **kwargs) -> dict[str, Any]:
+    # Sort by the serialized form so the output does not depend on the
+    # set's iteration order (which varies between runs for strings).
+    elements = sorted((serialize(v, **kwargs) for v in value), key=repr)
+    return {KEY: marker, PAYLOAD_KEY: elements}
+
+
+@serialize.register(set)
+def serialize_set(value: set, **kwargs) -> dict[str, Any]:
+    return _serialize_set(value, SET, **kwargs)
+
+
+@deserializer.register(SET)
+def deserialize_set(value: dict, **kwargs) -> set:
+    return {deserialize(v, **kwargs) for v in value[PAYLOAD_KEY]}
+
+
+@serialize.register(frozenset)
+def serialize_frozenset(value: frozenset, **kwargs) -> dict[str, Any]:
+    return _serialize_set(value, FROZENSET, **kwargs)
+
+
+@deserializer.register(FROZENSET)
+def deserialize_frozenset(value: dict, **kwargs) -> frozenset:
+    return frozenset(deserialize(v, **kwargs) for v in value[PAYLOAD_KEY])
