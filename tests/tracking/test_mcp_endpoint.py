@@ -215,6 +215,68 @@ async def test_get_app_pages_steps(backend):
     assert last["num_steps"] == middle["num_steps"] == 6
 
 
+class _UnreachableBackend(BackendBase):
+    async def list_projects(self, request):
+        raise AssertionError("backend should not be called")
+
+    async def list_apps(self, request, project_id, partition_key, limit=100, offset=0):
+        raise AssertionError("backend should not be called")
+
+    async def get_application_logs(self, request, project_id, app_id, partition_key):
+        raise AssertionError("backend should not be called")
+
+    @classmethod
+    def settings_model(cls):
+        return LocalBackend.settings_model()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool, arguments, match",
+    [
+        ("list_apps", {"project_id": PROJECT, "limit": 0}, "limit"),
+        ("list_apps", {"project_id": PROJECT, "limit": -1}, "limit"),
+        ("list_apps", {"project_id": PROJECT, "offset": -1}, "offset"),
+        ("get_app", {"project_id": PROJECT, "app_id": "conv-refused", "limit": 0}, "limit"),
+        ("get_app", {"project_id": PROJECT, "app_id": "conv-refused", "limit": -2}, "limit"),
+        (
+            "get_app",
+            {"project_id": PROJECT, "app_id": "conv-refused", "start": 0, "limit": 0},
+            "limit",
+        ),
+        (
+            "key_history",
+            {"project_id": PROJECT, "app_id": "conv-refused", "key": "safe", "limit": 0},
+            "limit",
+        ),
+        (
+            "key_history",
+            {"project_id": PROJECT, "app_id": "conv-refused", "key": "safe", "limit": -3},
+            "limit",
+        ),
+    ],
+)
+async def test_invalid_pagination_returns_tool_error_before_backend(tool, arguments, match):
+    async with Client(create_mcp_server(_UnreachableBackend())) as client:
+        message = await _error(client, tool, **arguments)
+    assert match in message
+
+
+@pytest.mark.asyncio
+async def test_positive_pagination_limits_still_work(backend):
+    async with Client(create_mcp_server(backend)) as client:
+        apps = await _call(client, "list_apps", project_id=PROJECT, limit=1, offset=0)
+        app = await _call(client, "get_app", project_id=PROJECT, app_id="conv-refused", limit=1)
+        history = await _call(
+            client, "key_history", project_id=PROJECT, app_id="conv-refused", key="safe", limit=1
+        )
+    assert apps["total"] == 3
+    assert len(apps["apps"]) == 1
+    assert [s["sequence_id"] for s in app["steps"]] == [5]
+    assert history["total_changes"] == 2
+    assert [(c["sequence_id"], c["value"]) for c in history["changes"]] == [(4, False)]
+
+
 @pytest.mark.asyncio
 async def test_long_values_are_previewed_unless_asked_for(backend):
     ids = {"project_id": PROJECT, "app_id": "conv-refused", "sequence_id": 2}
