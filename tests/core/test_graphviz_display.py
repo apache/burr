@@ -205,3 +205,36 @@ def test_visualize_format_without_output_path_kept(graph, caplog):
 
     assert "suffix takes priority" not in caplog.text
     assert digraph.format == "svg"
+
+
+def test_visualize_uppercase_suffix(graph, tmp_path, monkeypatch):
+    """An uppercase suffix like `.PNG` renders as lowercase `png`;
+    graphviz only recognizes the lowercase format name."""
+    seen = {}
+
+    def fake_pipe(self, format=None):
+        seen["format"] = format
+        return b""
+
+    monkeypatch.setattr("graphviz.Digraph.pipe", fake_pipe)
+    graph.visualize(output_file_path=f"{tmp_path}/app.PNG")
+
+    assert seen["format"] == "png"
+    assert pathlib.Path(tmp_path, "app.png").exists()
+
+
+def test_visualize_uppercase_format_suffixless_path(graph, tmp_path, monkeypatch):
+    """An uppercase `format=` on a suffix-less path renders lowercase,
+    like an uppercase suffix does."""
+    seen = {}
+
+    def fake_pipe(self, format=None):
+        seen["format"] = format
+        return b""
+
+    monkeypatch.setattr("graphviz.Digraph.pipe", fake_pipe)
+    digraph = graph.visualize(output_file_path=f"{tmp_path}/app", format="SVG")
+
+    assert seen["format"] == "svg"
+    assert digraph.format == "svg"
+    assert pathlib.Path(tmp_path, "app.svg").exists()
