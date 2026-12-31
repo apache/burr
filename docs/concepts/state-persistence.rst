@@ -102,6 +102,15 @@ the default state and entrypoint in the ``initialize_from`` call.
 
 Note (2): The loader will not error if no state is found, it will use the default state in this case.
 
+.. warning::
+
+    When ``resume_at_next_action=True`` and an asynchronous action was saved as
+    failed after cancellation, Burr reruns that action from the beginning. Burr
+    reloads the saved application state, but does not roll back external side
+    effects, such as a file append before cancellation. Make those operations
+    safe to retry, for example by using an idempotency key when the external
+    service supports it.
+
 Forking State
 _____________
 When loading you can also fork state from a previous application. This is useful if you want to start from a previous application's state,
