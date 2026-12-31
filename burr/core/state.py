@@ -21,6 +21,7 @@ import dataclasses
 import importlib
 import inspect
 import logging
+from collections.abc import Iterable
 from functools import cached_property
 from typing import Any, Callable, Dict, Generic, Iterator, Mapping, Optional, TypeVar, Union
 
@@ -141,6 +142,18 @@ class SetFields(StateDelta):
         inputs.update(self.values)
 
 
+def _is_appendable(value: Any) -> bool:
+    return callable(getattr(value, "append", None))
+
+
+def _is_extendable(value: Any) -> bool:
+    return callable(getattr(value, "extend", None))
+
+
+def _is_valid_extend_value(value: Any) -> bool:
+    return isinstance(value, Iterable) and not isinstance(value, (str, bytes))
+
+
 @dataclasses.dataclass
 class AppendFields(StateDelta):
     """State delta that appends to fields in the state"""
@@ -161,14 +174,14 @@ class AppendFields(StateDelta):
         for key, value in self.values.items():
             if key not in inputs:
                 inputs[key] = []
-            if not isinstance(inputs[key], list):
-                raise ValueError(f"Cannot append to non-list value {key}={inputs[key]}")
+            if not _is_appendable(inputs[key]):
+                raise ValueError(f"Cannot append to non-appendable value {key}={inputs[key]}")
             inputs[key].append(value)
 
     def validate(self, input_state: Dict[str, Any]):
         incorrect_types = {}
         for write_key in self.writes():
-            if write_key in input_state and not hasattr(input_state[write_key], "append"):
+            if write_key in input_state and not _is_appendable(input_state[write_key]):
                 incorrect_types[write_key] = type(input_state[write_key])
         if incorrect_types:
             raise ValueError(
@@ -181,7 +194,7 @@ class AppendFields(StateDelta):
 class ExtendFields(StateDelta):
     """State delta that extends fields in the state"""
 
-    values: Mapping[str, list[Any]]
+    values: Mapping[str, Iterable[Any]]
 
     @classmethod
     def name(cls) -> str:
@@ -195,21 +208,35 @@ class ExtendFields(StateDelta):
 
     def apply_mutate(self, inputs: dict):
         for key, value in self.values.items():
+            if not _is_valid_extend_value(value):
+                raise ValueError(
+                    f"Cannot extend with non-iterable or string/bytes value {key}={value!r}"
+                )
             if key not in inputs:
                 inputs[key] = []
-            if not isinstance(inputs[key], list):
-                raise ValueError(f"Cannot extend non-list value {key}={inputs[key]}")
+            if not _is_extendable(inputs[key]):
+                raise ValueError(f"Cannot extend non-extendable value {key}={inputs[key]}")
             inputs[key].extend(value)
 
     def validate(self, input_state: Dict[str, Any]):
         incorrect_types = {}
         for write_key in self.writes():
-            if write_key in input_state and not hasattr(input_state[write_key], "extend"):
+            if write_key in input_state and not _is_extendable(input_state[write_key]):
                 incorrect_types[write_key] = type(input_state[write_key])
         if incorrect_types:
             raise ValueError(
                 f"Cannot extend non-extendable values: {incorrect_types}. "
                 f"Please ensure that all fields are list-like."
+            )
+        invalid_values = {}
+        for key, value in self.values.items():
+            if not _is_valid_extend_value(value):
+                invalid_values[key] = type(value)
+        if invalid_values:
+            raise ValueError(
+                f"Cannot extend with non-iterable or string/bytes values: {invalid_values}. "
+                f"Please pass an iterable (e.g., list or tuple) for each field, "
+                f"or use append() for single values."
             )
 
 
@@ -394,7 +421,7 @@ class State(Mapping, Generic[StateType]):
 
         return self.apply_operation(AppendFields(updates))
 
-    def extend(self, **updates: list[Any]) -> "State[StateType]":
+    def extend(self, **updates: Iterable[Any]) -> "State[StateType]":
         """Extends the state with a set of key-value pairs. Each one
         must correspond to a list-like object, or an error will be raised.
 
