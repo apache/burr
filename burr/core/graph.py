@@ -20,7 +20,7 @@ import dataclasses
 import inspect
 import logging
 import pathlib
-from typing import Any, Callable, List, Literal, Optional, Set, Tuple, Union
+from typing import Any, Callable, Iterable, List, Literal, Optional, Set, Tuple, Union
 
 from burr.core.action import Action, Condition, create_action, default
 from burr.core.state import State
@@ -84,12 +84,14 @@ def _render_graphviz(
     output_file_path: Union[str, pathlib.Path],
     view: bool = False,
     write_dot: bool = False,
+    default_format: Optional[str] = None,
 ) -> None:
     """Generate an image file for the graphviz object.
 
     Use graphviz's `.render()` to produce a dot file or open the image
     on the OS (i.e., `view` arg)
     Use .pipe()` to not produce a not file; can't open the image
+    The format comes from the path suffix if there is one, else `default_format`, else png.
     """
     output_file_path = pathlib.Path(output_file_path)
 
@@ -97,7 +99,7 @@ def _render_graphviz(
         # infer format from path; i.e., extract `svg` from the `.svg` suffix
         fmt = output_file_path.suffix.partition(".")[-1]
     else:
-        fmt = "png"
+        fmt = default_format or "png"
 
     path_without_suffix = pathlib.Path(output_file_path.parent, output_file_path.stem)
     if write_dot or view:
@@ -202,6 +204,42 @@ class Graph:
             )
         return self._action_tag_map.get(tag)
 
+    def validate(self, initial_state_keys: Iterable[str] = ()) -> List[str]:
+        """Checks the graph for state keys that are read but can never be set.
+
+        A key is reported when an action or a transition condition reads it, but no action
+        writes it and it is not in the initial state. This only uses the declared ``reads`` and
+        ``writes``, so it will not catch a key that is written on some paths but not on others.
+        Keys starting with ``__`` are internal to Burr and are skipped.
+
+        :param initial_state_keys: Keys in the state before the first action runs
+        :return: A description of each problem found, empty if there are none
+        """
+        settable = set(initial_state_keys)
+        for action in self.actions:
+            settable.update(action.writes)
+
+        def _unset(keys: List[str]) -> List[str]:
+            return [key for key in keys if not key.startswith("__") and key not in settable]
+
+        problems = []
+        for action in self.actions:
+            missing = _unset(action.reads)
+            if missing:
+                problems.append(
+                    f"Action `{action.name}` reads {missing}, "
+                    "but no action writes them and they are not in the initial state."
+                )
+        for transition in self.transitions:
+            missing = _unset(transition.condition.reads)
+            if missing:
+                problems.append(
+                    f"Condition `{transition.condition.name}` on transition "
+                    f"`{transition.from_.name}` -> `{transition.to.name}` reads {missing}, "
+                    "but no action writes them and they are not in the initial state."
+                )
+        return problems
+
     def visualize(
         self,
         output_file_path: Optional[Union[str, pathlib.Path]] = None,
@@ -255,6 +293,23 @@ class Graph:
                 digraph_attr.setdefault(g_key, {}).update(**g_value)
             else:
                 digraph_attr[g_key] = g_value
+        if output_file_path:
+            suffix_format = pathlib.Path(output_file_path).suffix.partition(".")[-1].lower()
+            requested_format = digraph_attr.get("format")
+            if suffix_format and requested_format and requested_format.lower() != suffix_format:
+                # The file is rendered in the suffix format (see
+                # _render_graphviz), so warn instead of silently ignoring
+                # `format`, and keep the returned Digraph in sync with
+                # the file that was written.
+                logger.warning(
+                    "visualize() got format=%r but output_file_path %r has suffix %r; "
+                    "the suffix takes priority and the graph will be rendered as %r.",
+                    requested_format,
+                    str(output_file_path),
+                    f".{suffix_format}",
+                    suffix_format,
+                )
+                digraph_attr["format"] = suffix_format
         digraph = graphviz.Digraph(**digraph_attr)
         for action in self.actions:
             label = action.name if not include_state else _get_state_label(action)
@@ -282,6 +337,7 @@ class Graph:
                 output_file_path=output_file_path,
                 view=view,
                 write_dot=write_dot,
+                default_format=engine_kwargs.get("format"),
             )
 
         return digraph
@@ -397,7 +453,7 @@ class GraphBuilder:
         all_actions = set(actions_by_name.keys())
         _validate_transitions(self.transitions, all_actions)
         return Graph(
-            actions=self.actions,
+            actions=list(self.actions),
             transitions=[
                 Transition(
                     from_=actions_by_name[from_],

@@ -131,7 +131,8 @@ class SetFields(StateDelta):
         return "set"
 
     def reads(self) -> list[str]:
-        return list(self.values.keys())
+        # Replacing a key never needs a copy of its previous value.
+        return []
 
     def writes(self) -> list[str]:
         return list(self.values.keys())
@@ -256,10 +257,10 @@ class DeleteField(StateDelta):
         return "delete"
 
     def reads(self) -> list[str]:
-        return list(self.keys)
+        return []
 
     def writes(self) -> list[str]:
-        return []
+        return list(self.keys)
 
     def apply_mutate(self, inputs: dict):
         for key in self.keys:

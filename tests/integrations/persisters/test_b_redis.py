@@ -15,10 +15,14 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import asyncio
+import contextlib
 import os
 import pickle
 
 import pytest
+import redis
+import redis.asyncio as aredis
 
 from burr.core import state
 from burr.integrations.persisters.b_redis import (
@@ -29,6 +33,20 @@ from burr.integrations.persisters.b_redis import (
 
 if not os.environ.get("BURR_CI_INTEGRATION_TESTS") == "true":
     pytest.skip("Skipping integration tests", allow_module_level=True)
+
+
+@pytest.fixture(autouse=True)
+def delete_keys_written_by_test():
+    """save() rejects a key that already exists, so leftover keys would fail the next run.
+    Only keys the test created are deleted -- db 0 is Redis' default, so it may hold other data."""
+    clients = [redis.Redis(host="localhost", port=6379, db=db) for db in (0, 1)]
+    keys_before = [set(client.scan_iter()) for client in clients]
+    yield
+    for client, before in zip(clients, keys_before):
+        created = set(client.scan_iter()) - before
+        if created:
+            client.delete(*created)
+        client.close()
 
 
 @pytest.fixture
@@ -68,6 +86,35 @@ def test_save_and_load_with_default_partition_key_with_ns(redis_persister_with_n
     data = redis_persister_with_ns.load(None, "no_pk_app")
     assert data["state"].get_all() == {"a": 1}
     assert "no_pk_app" in redis_persister_with_ns.list_app_ids(None)
+
+
+class ProcessKilled(BaseException):
+    """Not an Exception, so nothing on the way out handles or retries it."""
+
+
+class CutOffAfterCheckpoint(redis.Connection):
+    """The connection of a process that is killed right after it sent a checkpoint."""
+
+    checkpoint_sent = False
+
+    def send_packed_command(self, command, check_health=True):
+        if self.checkpoint_sent:
+            raise ProcessKilled
+        super().send_packed_command(command, check_health)
+        self.checkpoint_sent = b"HSET" in b"".join(command)
+
+
+def test_app_can_be_resumed_after_a_save_was_cut_off(redis_persister):
+    """The step after the latest checkpoint can always be saved, wherever the last save stopped."""
+    redis_persister.save("pk", "app_id", 0, "pos", state.State({"a": 0}), "completed")
+    pool = redis.ConnectionPool(connection_class=CutOffAfterCheckpoint, host="localhost", db=0)
+    killed = RedisBasePersister(redis.Redis(connection_pool=pool))
+    with contextlib.suppress(ProcessKilled):
+        killed.save("pk", "app_id", 1, "pos", state.State({"a": 1}), "completed")
+
+    next_step = redis_persister.load("pk", "app_id")["sequence_id"] + 1
+    redis_persister.save("pk", "app_id", next_step, "pos", state.State({"a": 2}), "completed")
+    assert redis_persister.load("pk", "app_id")["state"].get_all() == {"a": 2}
 
 
 def test_list_app_ids(redis_persister):
@@ -163,6 +210,35 @@ async def test_async_save_and_load_with_default_partition_key(async_redis_persis
     data = await async_redis_persister.load(None, "no_pk_app")
     assert data["state"].get_all() == {"a": 1}
     assert "no_pk_app" in await async_redis_persister.list_app_ids(None)
+
+
+class AsyncCutOffAfterCheckpoint(aredis.Connection):
+    """The connection of a request that is cancelled right after it sent a checkpoint."""
+
+    checkpoint_sent = False
+
+    async def send_packed_command(self, command, check_health=True):
+        if self.checkpoint_sent:
+            raise asyncio.CancelledError
+        await super().send_packed_command(command, check_health)
+        self.checkpoint_sent = b"HSET" in b"".join(command)
+
+
+async def test_async_app_can_be_resumed_after_a_save_was_cut_off(async_redis_persister):
+    """The step after the latest checkpoint can always be saved, wherever the last save stopped."""
+    persister = async_redis_persister
+    await persister.save("pk", "app_id", 0, "pos", state.State({"a": 0}), "completed")
+    pool = aredis.ConnectionPool(
+        connection_class=AsyncCutOffAfterCheckpoint, host="localhost", db=1
+    )
+    cancelled = AsyncRedisBasePersister(aredis.Redis(connection_pool=pool))
+    with contextlib.suppress(asyncio.CancelledError):
+        await cancelled.save("pk", "app_id", 1, "pos", state.State({"a": 1}), "completed")
+    await pool.disconnect()
+
+    next_step = (await persister.load("pk", "app_id"))["sequence_id"] + 1
+    await persister.save("pk", "app_id", next_step, "pos", state.State({"a": 2}), "completed")
+    assert (await persister.load("pk", "app_id"))["state"].get_all() == {"a": 2}
 
 
 async def test_async_list_app_ids(async_redis_persister):
