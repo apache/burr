@@ -791,10 +791,119 @@ class Condition(Function):
         class NameVisitor(ast.NodeVisitor):
             def __init__(self):
                 self.names = set()
+                # Names a walrus assignment has bound on every path that
+                # reaches the current point (definite assignment); reading
+                # them does not require a state key. A binding made on a
+                # path that may not execute -- one branch of a conditional
+                # expression, a short-circuited operand, a comprehension
+                # body -- is not definite afterwards, so a later read still
+                # requires the key from state.
+                self.bound = set()
 
             def visit_Name(self, node):
-                if node.id not in all_builtins:
+                if node.id not in all_builtins and node.id not in self.bound:
                     self.names.add(node.id)
+
+            def visit_NamedExpr(self, node):
+                # Visit the value first so a read-before-write such as
+                # ``(n := n + 1)`` still requires ``n`` from state, then
+                # mark the target as bound for the rest of the expression.
+                self.visit(node.value)
+                self.bound.add(node.target.id)
+
+            def _visit_comprehension(self, node, result_nodes):
+                # A walrus target inside a comprehension binds in the
+                # enclosing scope (PEP 572), and the generators run before
+                # the result expression, so visit them first even though
+                # the AST lists the result node before the generators.
+                # Only the first generator's iterable is evaluated
+                # unconditionally; the loop body may run zero times, so
+                # bindings made inside are not definite afterwards.
+                first, *rest = node.generators
+                self.visit(first.iter)
+                definite = set(self.bound)
+                for generator in [first, *rest]:
+                    if generator is not first:
+                        self.visit(generator.iter)
+                    self.visit(generator.target)
+                    for condition in generator.ifs:
+                        self.visit(condition)
+                for result_node in result_nodes:
+                    self.visit(result_node)
+                self.bound = definite
+
+            def visit_ListComp(self, node):
+                self._visit_comprehension(node, [node.elt])
+
+            def visit_SetComp(self, node):
+                self._visit_comprehension(node, [node.elt])
+
+            def visit_GeneratorExp(self, node):
+                self._visit_comprehension(node, [node.elt])
+
+            def visit_DictComp(self, node):
+                self._visit_comprehension(node, [node.key, node.value])
+
+            def visit_IfExp(self, node):
+                # The test is evaluated before either branch, although the
+                # AST lists the body first. Only one branch runs, so a
+                # binding is definite afterwards only if both branches
+                # make it (or the test already did).
+                self.visit(node.test)
+                after_test = set(self.bound)
+                self.visit(node.body)
+                body_bound = self.bound
+                self.bound = set(after_test)
+                self.visit(node.orelse)
+                self.bound = body_bound & self.bound
+
+            def visit_BoolOp(self, node):
+                # Operands evaluate left to right with short-circuiting.
+                # Reaching a later operand means the earlier ones ran, so
+                # their bindings are definite while visiting it; but the
+                # expression may stop after the first operand, so only its
+                # bindings are definite afterwards.
+                self.visit(node.values[0])
+                definite = set(self.bound)
+                for value in node.values[1:]:
+                    self.visit(value)
+                self.bound = definite
+
+            def visit_Compare(self, node):
+                # Chained comparisons short-circuit like BoolOp: the left
+                # side and first comparator always evaluate, later
+                # comparators only if the comparisons so far hold.
+                self.visit(node.left)
+                self.visit(node.comparators[0])
+                definite = set(self.bound)
+                for comparator in node.comparators[1:]:
+                    self.visit(comparator)
+                self.bound = definite
+
+            def visit_Dict(self, node):
+                # Dict literals evaluate as interleaved (key, value) pairs,
+                # whereas generic_visit would visit all keys before any
+                # values, so a walrus binding in a later key would wrongly
+                # suppress an earlier value's read (and vice versa). A key
+                # of None is a ``**`` unpacking, whose value still evaluates
+                # in position.
+                for key, value in zip(node.keys, node.values):
+                    if key is not None:
+                        self.visit(key)
+                    self.visit(value)
+
+            def visit_Lambda(self, node):
+                for default in node.args.defaults:
+                    self.visit(default)
+                for default in node.args.kw_defaults:
+                    if default is not None:
+                        self.visit(default)
+                # A walrus target inside a lambda binds in the lambda's
+                # scope, not the enclosing one, so it must not mark the
+                # name as bound for the rest of the expression.
+                outer_bound = set(self.bound)
+                self.visit(node.body)
+                self.bound = outer_bound
 
         # Visit the nodes and collect variable names
         visitor = NameVisitor()

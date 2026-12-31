@@ -318,6 +318,117 @@ def test_condition_expr_complex():
     assert cond.run(State({"foo": "baz", "baz": "corge"})) == {Condition.KEY: False}
 
 
+def test_condition_expr_walrus_target_not_required():
+    cond = Condition.expr("(n := len(xs)) > 1")
+    assert cond.reads == ["xs"]
+    assert cond.run(State({"xs": [1, 2, 3]})) == {Condition.KEY: True}
+    assert cond.run(State({"xs": [1]})) == {Condition.KEY: False}
+
+
+def test_condition_expr_walrus_target_reused():
+    cond = Condition.expr("(n := len(xs)) > 1 and n < 10")
+    assert cond.reads == ["xs"]
+    assert cond.run(State({"xs": [1, 2, 3]})) == {Condition.KEY: True}
+
+
+def test_condition_expr_walrus_read_before_write_still_required():
+    cond = Condition.expr("(n := n + 1) > 1")
+    assert cond.reads == ["n"]
+    assert cond.run(State({"n": 1})) == {Condition.KEY: True}
+    assert cond.run(State({"n": 0})) == {Condition.KEY: False}
+
+
+def test_condition_expr_walrus_in_comprehension_not_definite_after():
+    # Per PEP 572 a walrus target in a comprehension binds in the enclosing
+    # scope, but the loop may run zero times (or the filter may drop every
+    # item), so the binding is not definite after the comprehension and a
+    # later read still requires ``y`` from state. (The comprehension
+    # variable ``x`` is still collected; that is tracked separately.)
+    cond = Condition.expr("len([y for x in xs if (y := x + 1) > 1]) > 0 and y > 1")
+    assert "y" in cond.reads
+    assert "xs" in cond.reads
+    assert cond.run(State({"xs": [], "y": 2, "x": 0})) == {Condition.KEY: False}
+
+
+def test_condition_expr_walrus_in_one_conditional_branch_still_required():
+    # The binding only happens on the true branch, so the false branch's
+    # read of ``n`` still requires it from state.
+    cond = Condition.expr("(n := 1) > 0 if flag else n > 0")
+    assert sorted(cond.reads) == ["flag", "n"]
+    assert cond.run(State({"flag": False, "n": 2})) == {Condition.KEY: True}
+    assert cond.run(State({"flag": True, "n": 2})) == {Condition.KEY: True}
+
+
+def test_condition_expr_walrus_in_short_circuited_operand_still_required():
+    # ``flag`` being false short-circuits the ``and``, so ``n`` may never
+    # be bound before the ``or`` operand reads it.
+    cond = Condition.expr("(flag and (n := 1)) or n > 0")
+    assert sorted(cond.reads) == ["flag", "n"]
+    assert cond.run(State({"flag": False, "n": 2})) == {Condition.KEY: True}
+    assert cond.run(State({"flag": True, "n": 2})) == {Condition.KEY: True}
+
+
+def test_condition_expr_walrus_in_both_conditional_branches_not_required():
+    cond = Condition.expr("((n := 1) > 0 if flag else (n := 2) > 0) and n > 0")
+    assert cond.reads == ["flag"]
+    assert cond.run(State({"flag": False})) == {Condition.KEY: True}
+    assert cond.run(State({"flag": True})) == {Condition.KEY: True}
+
+
+def test_condition_expr_walrus_in_first_bool_operand_definite_after():
+    # The first operand always evaluates, so its binding is definite for
+    # the rest of the expression even though the ``or`` may short-circuit.
+    cond = Condition.expr("((n := len(xs)) > 1 or flag) and n > 0")
+    assert sorted(cond.reads) == ["flag", "xs"]
+    assert cond.run(State({"xs": [1, 2], "flag": False})) == {Condition.KEY: True}
+
+
+def test_condition_expr_walrus_in_dict_literal_evaluates_in_pair_order():
+    # Dict literals evaluate as interleaved (key, value) pairs, not all
+    # keys before all values. A read in an earlier value therefore still
+    # requires the state key even if a later key binds the same name...
+    cond = Condition.expr('{"a": n, (n := 1): 2}["a"] > 0')
+    assert cond.reads == ["n"]
+    assert cond.run(State({"n": 5})) == {Condition.KEY: True}
+    # ...while a binding in an earlier value covers a read in a later key.
+    cond = Condition.expr('{"a": (n := 1), n: 2}["a"] > 0')
+    assert cond.reads == []
+    assert cond.run(State({})) == {Condition.KEY: True}
+
+
+def test_condition_expr_walrus_in_chained_compare():
+    # The left side and first comparator always evaluate, so a binding
+    # there covers reads in later comparators.
+    cond = Condition.expr("0 < (n := 1) < n + 1")
+    assert cond.reads == []
+    assert cond.run(State({})) == {Condition.KEY: True}
+    # A binding in a later comparator may be skipped when an earlier
+    # comparison fails, so a read after the chain still requires ``n``.
+    cond = Condition.expr("flag < 0 < (n := 1) or n > 0")
+    assert sorted(cond.reads) == ["flag", "n"]
+    assert cond.run(State({"flag": 1, "n": 2})) == {Condition.KEY: True}
+    assert cond.run(State({"flag": -1, "n": 2})) == {Condition.KEY: True}
+
+
+def test_condition_expr_walrus_only_in_comprehension_not_required():
+    # A walrus target bound and read only inside the comprehension does
+    # not require a state key. (The comprehension variable ``x`` is still
+    # collected; that is tracked separately.)
+    cond = Condition.expr("len([y for x in xs if (y := x + 1) > 1]) > 0")
+    assert "y" not in cond.reads
+    assert "xs" in cond.reads
+    assert cond.run(State({"xs": [1], "x": 0})) == {Condition.KEY: True}
+    assert cond.run(State({"xs": [], "x": 0})) == {Condition.KEY: False}
+
+
+def test_condition_expr_walrus_in_lambda_does_not_leak():
+    # A walrus target inside a lambda binds in the lambda's scope, so the
+    # read after the call still requires ``n`` from state.
+    cond = Condition.expr("(lambda: (n := 1))() > 0 and n > 0")
+    assert cond.reads == ["n"]
+    assert cond.run(State({"n": 2})) == {Condition.KEY: True}
+
+
 # ---------------------------------------------------------------------------
 # Condition.safe_expr -- restricted-AST evaluator
 # ---------------------------------------------------------------------------
