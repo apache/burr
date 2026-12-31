@@ -25,3 +25,16 @@ Pydantic
 
 - Serialization/deserialization of state (see :ref:`serderef` for more information)
 - Type checking of state (see :ref:`statetypingref` for more information)
+
+Model validators on class-based actions
+---------------------------------------
+
+With ``PydanticActionSchema``, a class-based action receives a partial input
+model built from its declared ``reads``. Inherited model validators run when
+Burr constructs this input, before the action's ``run`` method.
+
+For example, if a validator requires ``name`` to be present, include
+``name`` in ``reads`` and supply it in the state before the action runs.
+If the rule only applies when ``name`` is supplied, check
+``"name" in self.model_fields_set`` before validating its value in an
+after-model validator.
