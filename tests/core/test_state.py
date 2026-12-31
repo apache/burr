@@ -161,6 +161,24 @@ def test_state_increment_validate_failure():
         state.increment(foo="baz", bar="qux")
 
 
+def test_state_increment_new_key_non_integer_value_validate_failure():
+    state = State({})
+    with pytest.raises(ValueError, match="non-integer"):
+        state.increment(bar="qux")
+
+
+def test_state_increment_float_value_validate_failure():
+    state = State({"foo": 1})
+    with pytest.raises(ValueError, match="non-integer"):
+        state.increment(foo=1.5)
+
+
+def test_state_increment_string_value_validate_failure():
+    state = State({"foo": 1})
+    with pytest.raises(ValueError, match="non-integer"):
+        state.increment(foo="baz")
+
+
 def test_field_level_serde():
     def my_field_serializer(value: str, **kwargs) -> dict:
         serde_value = f"serialized_{value}"
