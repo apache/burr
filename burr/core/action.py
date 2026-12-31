@@ -862,6 +862,18 @@ class Condition(Function):
                     self.visit(comparator)
                 self.bound = definite
 
+            def visit_Dict(self, node):
+                # Dict literals evaluate as interleaved (key, value) pairs,
+                # whereas generic_visit would visit all keys before any
+                # values, so a walrus binding in a later key would wrongly
+                # suppress an earlier value's read (and vice versa). A key
+                # of None is a ``**`` unpacking, whose value still evaluates
+                # in position.
+                for key, value in zip(node.keys, node.values):
+                    if key is not None:
+                        self.visit(key)
+                    self.visit(value)
+
             def visit_Lambda(self, node):
                 for default in node.args.defaults:
                     self.visit(default)

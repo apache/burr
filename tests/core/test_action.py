@@ -382,6 +382,44 @@ def test_condition_expr_walrus_in_first_bool_operand_definite_after():
     assert cond.run(State({"xs": [1, 2], "flag": False})) == {Condition.KEY: True}
 
 
+def test_condition_expr_walrus_in_dict_literal_evaluates_in_pair_order():
+    # Dict literals evaluate as interleaved (key, value) pairs, not all
+    # keys before all values. A read in an earlier value therefore still
+    # requires the state key even if a later key binds the same name...
+    cond = Condition.expr('{"a": n, (n := 1): 2}["a"] > 0')
+    assert cond.reads == ["n"]
+    assert cond.run(State({"n": 5})) == {Condition.KEY: True}
+    # ...while a binding in an earlier value covers a read in a later key.
+    cond = Condition.expr('{"a": (n := 1), n: 2}["a"] > 0')
+    assert cond.reads == []
+    assert cond.run(State({})) == {Condition.KEY: True}
+
+
+def test_condition_expr_walrus_in_chained_compare():
+    # The left side and first comparator always evaluate, so a binding
+    # there covers reads in later comparators.
+    cond = Condition.expr("0 < (n := 1) < n + 1")
+    assert cond.reads == []
+    assert cond.run(State({})) == {Condition.KEY: True}
+    # A binding in a later comparator may be skipped when an earlier
+    # comparison fails, so a read after the chain still requires ``n``.
+    cond = Condition.expr("flag < 0 < (n := 1) or n > 0")
+    assert sorted(cond.reads) == ["flag", "n"]
+    assert cond.run(State({"flag": 1, "n": 2})) == {Condition.KEY: True}
+    assert cond.run(State({"flag": -1, "n": 2})) == {Condition.KEY: True}
+
+
+def test_condition_expr_walrus_only_in_comprehension_not_required():
+    # A walrus target bound and read only inside the comprehension does
+    # not require a state key. (The comprehension variable ``x`` is still
+    # collected; that is tracked separately.)
+    cond = Condition.expr("len([y for x in xs if (y := x + 1) > 1]) > 0")
+    assert "y" not in cond.reads
+    assert "xs" in cond.reads
+    assert cond.run(State({"xs": [1], "x": 0})) == {Condition.KEY: True}
+    assert cond.run(State({"xs": [], "x": 0})) == {Condition.KEY: False}
+
+
 def test_condition_expr_walrus_in_lambda_does_not_leak():
     # A walrus target inside a lambda binds in the lambda's scope, so the
     # read after the call still requires ``n`` from state.
