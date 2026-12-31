@@ -96,6 +96,15 @@ def test_persistence_lists_app_ids(persistence):
     assert set(app_ids) == set(["app_id1", "app_id2"])
 
 
+def test_persistence_keeps_dictionary_keys_that_are_not_strings(persistence):
+    """A resumed app would otherwise look for 7 in a dictionary that has "7"."""
+    if hasattr(persistence, "initialize"):
+        persistence.initialize()
+    state = State({"visits": {7: 1}})
+    persistence.save("pk", "app_id", 1, "visit", state, "completed")
+    assert persistence.load("pk", "app_id")["state"]["visits"] == {7: 1}
+
+
 def test_sqlite_persister_list_app_ids_is_unique_and_newest_first():
     """Each app appears once, ordered by its most recent save."""
     persister = SQLLitePersister(db_path=":memory:", table_name="test_table")

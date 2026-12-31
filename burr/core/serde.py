@@ -24,6 +24,9 @@ KEY = "__burr_serde__"
 # `deserialize` fails -- or dispatches to an unrelated deserializer -- when the
 # value is read back.
 ESCAPED_DICT = "burr.dict"
+# Marker used to wrap a dictionary with a key that JSON would turn into a string, such as `{1: "a"}`.
+# Its contents are stored as a list of `[key, value]` pairs.
+DICT_ITEMS = "burr.dict_items"
 # Key an escaped dictionary stores its contents under.
 PAYLOAD_KEY = "value"
 
@@ -123,6 +126,12 @@ def serialize_primitive(value, **kwargs) -> Union[str, int, float, bool]:
 
 @serialize.register(dict)
 def serialize_dict(value: dict, **kwargs) -> dict[str, Any]:
+    other_keys = [k for k in value if not isinstance(k, str)]
+    # `json.dumps` writes these keys as strings without an error, and they would stay strings when
+    # the state is loaded. It raises an error for all other types, so those aren't wrapped.
+    if other_keys and all(k is None or isinstance(k, (int, float)) for k in other_keys):
+        items = [[k, serialize(v, **kwargs)] for k, v in value.items()]
+        return {KEY: DICT_ITEMS, PAYLOAD_KEY: items}
     serialized = {k: serialize(v, **kwargs) for k, v in value.items()}
     if KEY in value:
         return {KEY: ESCAPED_DICT, PAYLOAD_KEY: serialized}
@@ -133,6 +142,12 @@ def serialize_dict(value: dict, **kwargs) -> dict[str, Any]:
 def deserialize_escaped_dict(value: dict, **kwargs) -> dict[str, Any]:
     """Deserializes an ordinary dictionary that carries the serde marker key."""
     return {k: deserialize(v, **kwargs) for k, v in value[PAYLOAD_KEY].items()}
+
+
+@deserializer.register(DICT_ITEMS)
+def deserialize_dict_items(value: dict, **kwargs) -> dict[Any, Any]:
+    """Deserializes a dictionary with keys that aren't strings."""
+    return {k: deserialize(v, **kwargs) for k, v in value[PAYLOAD_KEY]}
 
 
 @serialize.register(list)
