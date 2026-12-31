@@ -51,6 +51,27 @@ can tell a Burr vulnerability from a deployment concern. A report that
 contradicts a guarantee below is in scope; one that assumes a trusted party is
 hostile is not.
 
+### Application construction
+
+A Burr application's graph is trusted developer- or operator-supplied code and
+configuration. This includes actions, hooks, serializers, transitions,
+`Condition` objects, and the expression strings used to construct conditions.
+Burr's normal runtime executes an already-constructed graph; it does not expose
+an API that lets an end user add actions, replace transitions, or submit new
+condition expressions.
+
+An embedding application may choose to construct or reconstruct a graph from a
+configuration file, database record, rule editor, or request. If it allows an
+untrusted principal to control that definition, the embedding application has
+created a code/configuration ingestion boundary and is responsible for
+validation, authorization, resource isolation, and rate limiting around graph
+construction and execution. Burr does not provide a tenant sandbox for
+attacker-authored application definitions.
+
+Runtime data is a separate boundary. State values and action inputs may come
+from end users when the application permits it; application code remains
+responsible for validating and authorizing those values.
+
 ### Persisted state
 
 The persistence store is inside the operator's trust boundary. A principal with
@@ -62,14 +83,25 @@ operator-owned data.
 
 ### Expressions
 
-`Condition.expr()` evaluates a developer-authored Python expression with `eval`
-and must never receive text from an untrusted source. `Condition.safe_expr()`
-is the API for less-trusted expressions (configuration files, rule editors,
-end-user input). It validates the expression against a small allowlisted
-grammar, interprets the tree directly without `eval`, and rejects anything
-outside that grammar before the condition is constructed. `safe_expr()`
-guarantees that no arbitrary code is executed and is designed to bound resource
-use. A report that `safe_expr()` executes code it should not is in scope.
+Expression strings are part of the trusted application definition described
+above. `Condition.expr()` evaluates an expression with `eval` and must receive
+only developer- or operator-authored text.
+
+`Condition.safe_expr()` is a restricted alternative for configuration sources
+that are less trusted than executable Python but still controlled by the
+application developer or operator. It validates the expression against a small
+allowlisted grammar, interprets the tree directly without `eval`, and rejects
+anything outside that grammar before the condition is constructed. Its security
+guarantee is that an accepted expression cannot invoke arbitrary Python code;
+it is not a resource-isolation boundary for hostile tenants. Do not pass
+attacker-authored expressions to either API. If an embedding application elects
+to offer a rule editor or another end-user expression feature, it must impose
+its own complexity limits and execute evaluations within appropriate CPU,
+memory, timeout, and request-rate controls.
+
+A report that `safe_expr()` escapes its grammar or invokes arbitrary code is in
+scope. Resource exhaustion that requires a developer or operator to place an
+expression in the trusted application definition is not a Burr vulnerability.
 
 ### Serialization
 
@@ -131,7 +163,9 @@ The following are not Burr vulnerabilities:
 
 - Attacks that require write access to the persistence store, including crafted
   State deserialized by the pydantic, pandas, or pickle integrations.
-- Passing untrusted text to `Condition.expr()`.
+- Passing attacker-authored application definitions or expression strings to
+  graph-construction APIs, including `Condition.expr()` and
+  `Condition.safe_expr()`.
 - Reading or changing tracking data through an intentionally exposed,
   unauthenticated tracking server, including its built-in example routes.
 - Attacks that require local write access to the tracking storage root, such as
@@ -148,8 +182,12 @@ The following are not Burr vulnerabilities:
   that team. Disable or remove built-in example routes when they are not needed.
 - Treat the persistence store like a credential store: restrict write access to
   the application identity, enable encryption at rest, and audit access.
-- Use `Condition.safe_expr()` for any expression that is not written by a
-  developer and checked into source control.
+- Use `Condition.safe_expr()` instead of `Condition.expr()` for operator-controlled
+  configuration that is not executable Python, but do not use either as a sandbox
+  for attacker-authored expressions.
+- If your product intentionally accepts end-user application definitions or
+  expressions, apply explicit complexity limits and isolate execution with CPU,
+  memory, timeout, and rate controls.
 - Leave the pickle serializer disabled unless every writer of the store is
   trusted; prefer the JSON-based or pydantic serializers.
 - Validate project names, `app_id`, and `partition_key` in your application

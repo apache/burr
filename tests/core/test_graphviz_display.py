@@ -15,8 +15,10 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import logging
 import pathlib
 
+import graphviz
 import pytest
 
 from burr.core import ApplicationBuilder
@@ -69,6 +71,39 @@ def test_visualize_no_dot_output(graph, tmp_path: pathlib.Path):
     graph.visualize(output_file_path=None)
 
     assert not dot_file_path.exists()
+
+
+@pytest.mark.parametrize(
+    "filename, write_dot, expected_format",
+    [("app", False, "svg"), ("app", True, "svg"), ("app.png", False, "png")],
+)
+def test_visualize_format_kwarg_sets_output_format(
+    graph,
+    tmp_path: pathlib.Path,
+    monkeypatch,
+    filename: str,
+    write_dot: bool,
+    expected_format: str,
+):
+    """With no suffix on the path, the `format` engine kwarg picks the output format.
+    A suffix on the path still wins."""
+    formats = []
+
+    def fake_pipe(self, format=None, **kwargs):
+        formats.append(format)
+        return b""
+
+    def fake_render(self, filename=None, format=None, **kwargs):
+        formats.append(format)
+
+    # Stand in for the `dot` binary; only the format Burr asks for matters here.
+    monkeypatch.setattr(graphviz.Digraph, "pipe", fake_pipe)
+    monkeypatch.setattr(graphviz.Digraph, "render", fake_render)
+    app = ApplicationBuilder().with_graph(graph).with_entrypoint("counter").build()
+
+    app.visualize(output_file_path=tmp_path / filename, format="svg", write_dot=write_dot)
+
+    assert formats == [expected_format]
 
 
 @pytest.mark.parametrize(
@@ -135,3 +170,38 @@ def test_visualize_none_attr_keeps_defaults(graph):
     assert digraph.graph_attr["rankdir"] == "TB"
     assert digraph.node_attr["fillcolor"] == "#b4d8e4"
     assert digraph.edge_attr == {}
+
+
+def test_visualize_format_suffix_mismatch_warns_and_syncs(graph, tmp_path, caplog, monkeypatch):
+    """Suffix wins over a conflicting `format`, with a warning, and the
+    returned Digraph matches the file that was written."""
+    monkeypatch.setattr("graphviz.Digraph.pipe", lambda self, format=None: b"")
+    with caplog.at_level(logging.WARNING, logger="burr.core.graph"):
+        digraph = graph.visualize(
+            output_file_path=f"{tmp_path}/app.png",
+            format="svg",
+        )
+
+    assert "suffix takes priority" in caplog.text
+    assert digraph.format == "png"
+    assert pathlib.Path(tmp_path, "app.png").exists()
+
+
+def test_visualize_format_matching_suffix_no_warning(graph, tmp_path, caplog, monkeypatch):
+    monkeypatch.setattr("graphviz.Digraph.pipe", lambda self, format=None: b"")
+    with caplog.at_level(logging.WARNING, logger="burr.core.graph"):
+        digraph = graph.visualize(
+            output_file_path=f"{tmp_path}/app.png",
+            format="png",
+        )
+
+    assert "suffix takes priority" not in caplog.text
+    assert digraph.format == "png"
+
+
+def test_visualize_format_without_output_path_kept(graph, caplog):
+    with caplog.at_level(logging.WARNING, logger="burr.core.graph"):
+        digraph = graph.visualize(format="svg")
+
+    assert "suffix takes priority" not in caplog.text
+    assert digraph.format == "svg"

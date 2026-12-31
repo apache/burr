@@ -60,17 +60,22 @@ There are four APIs for executing an application.
 ``step``/``astep``
 ------------------
 
-Returns the tuple of the action, the result of that action, and the new state. Call this if you want to run the application step-by-step.
+Use ``step()`` to run one action at a time. It returns a tuple containing the action, its result, and the new state.
+If there is no next action, it returns ``None``. Check the return value before unpacking it.
 
 .. code-block:: python
 
-    action, result, state = application.step()
+    step_result = application.step()
+    if step_result is not None:
+        action, result, state = step_result
 
-If you're in an async context, you can run `astep` instead:
+In an async context, ``await application.astep()`` returns the same tuple or ``None``.
 
 .. code-block:: python
 
-    action, result, state = await application.astep()
+    step_result = await application.astep()
+    if step_result is not None:
+        action, result, state = step_result
 
 
 Step can also take in ``inputs`` as a dictionary, which will be passed to the action's run function as keyword arguments.
@@ -80,7 +85,9 @@ the control flow is meant to be interrupted to allow for the user to provide inp
 
 .. code-block:: python
 
-    action, result, state = application.step(inputs={"prompt": input()})
+    step_result = application.step(inputs={"prompt": input()})
+    if step_result is not None:
+        action, result, state = step_result
 
 ``iterate``/``aiterate``
 ------------------------
@@ -190,6 +197,33 @@ in a web-server (create a graph once, application many times), import the graph 
     )
 
 You can read more about it in the :py:class:`GraphBuilder docs <burr.core.graph.GraphBuilder>`.
+
+----------
+Validation
+----------
+
+Burr does not check an action's declared ``reads`` and ``writes`` when it runs, so a key that nothing ever sets
+only shows up as a ``KeyError`` once an action tries to use it. Pass ``validate=True`` to ``build()`` (or ``abuild()``)
+to catch this up front:
+
+.. code-block:: python
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(human_input, ai_response)
+        .with_transitions(
+            ("human_input", "ai_response"),
+            ("ai_response", "human_input")
+        ).with_state(chat_history=[])
+        .with_entrypoint("human_input")
+        .build(validate=True)
+    )
+
+This raises a ``ValueError`` listing every action or transition condition that reads a key no action writes and
+the initial state (from ``with_state`` or the ``default_state`` of ``initialize_from``) does not provide. It runs
+before any persisted state is loaded. Keys that are written on some paths but not others are not reported.
+You can also run the check on a graph directly with
+:py:meth:`Graph.validate <burr.core.graph.Graph.validate>`, which returns the problems instead of raising.
 
 ----------
 Inspection

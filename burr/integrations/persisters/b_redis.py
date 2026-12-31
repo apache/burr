@@ -184,20 +184,24 @@ class RedisBasePersister(persistence.BaseStatePersister):
         if self.connection.exists(key):
             raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
         json_state = json.dumps(state.serialize(**self.serde_kwargs))
-        self.connection.hset(
-            key,
-            mapping={
-                "partition_key": partition_key,
-                "app_id": app_id,
-                "sequence_id": sequence_id,
-                "position": position,
-                "state": json_state,
-                "status": status,
-                "created_at": datetime.now(timezone.utc).isoformat(),
-            },
-        )
         namespaced_partition_key = add_namespace_to_partition_key(partition_key, self.namespace)
-        self.connection.zadd(namespaced_partition_key, {app_id: sequence_id})
+        # One transaction: load() finds the latest checkpoint through the sorted set. If a save is
+        # cut off between the two writes, a resumed app repeats a step that can't be saved again.
+        with self.connection.pipeline() as pipe:
+            pipe.hset(
+                key,
+                mapping={
+                    "partition_key": partition_key,
+                    "app_id": app_id,
+                    "sequence_id": sequence_id,
+                    "position": position,
+                    "state": json_state,
+                    "status": status,
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+            pipe.zadd(namespaced_partition_key, {app_id: sequence_id})
+            pipe.execute()
 
     def cleanup(self):
         """Closes the connection to the database."""
@@ -373,20 +377,23 @@ class AsyncRedisBasePersister(persistence.AsyncBaseStatePersister):
         if await self.connection.exists(key):
             raise ValueError(f"partition_key:app_id:sequence_id[{key}] already exists.")
         json_state = json.dumps(state.serialize(**self.serde_kwargs))
-        await self.connection.hset(
-            key,
-            mapping={
-                "partition_key": partition_key,
-                "app_id": app_id,
-                "sequence_id": sequence_id,
-                "position": position,
-                "state": json_state,
-                "status": status,
-                "created_at": datetime.now(timezone.utc).isoformat(),
-            },
-        )
         namespaced_partition_key = add_namespace_to_partition_key(partition_key, self.namespace)
-        await self.connection.zadd(namespaced_partition_key, {app_id: sequence_id})
+        # One transaction, see RedisBasePersister.save().
+        async with self.connection.pipeline() as pipe:
+            pipe.hset(
+                key,
+                mapping={
+                    "partition_key": partition_key,
+                    "app_id": app_id,
+                    "sequence_id": sequence_id,
+                    "position": position,
+                    "state": json_state,
+                    "status": status,
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+            pipe.zadd(namespaced_partition_key, {app_id: sequence_id})
+            await pipe.execute()
 
     async def cleanup(self):
         """Closes the connection to the database."""

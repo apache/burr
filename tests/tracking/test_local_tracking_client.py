@@ -245,6 +245,36 @@ def test_persister_tracks_parent(tmpdir):
     assert metadata_parsed.parent_pointer.partition_key == "user123"
 
 
+def test_persister_resume_without_fork_has_no_parent(tmpdir):
+    """Resuming an app from a persister (no fork) into a tracking directory that has not
+    seen it yet must build, and must not record a fork parent."""
+    app_id = "123"
+    log_dir = os.path.join(tmpdir, "tracking")
+    project_name = "test_persister_resume_without_fork_has_no_parent"
+    app: Application = (
+        ApplicationBuilder()
+        .with_actions(counter, Result("count").with_name("result"))
+        .with_transitions(("counter", "result", default))
+        .initialize_from(
+            DummyPersister(),
+            resume_at_next_action=True,
+            default_state={},
+            default_entrypoint="counter",
+        )
+        .with_identifiers(app_id=app_id, partition_key="user123")
+        .with_tracker(project=project_name, tracker="local", params={"storage_dir": log_dir})
+        .build()
+    )
+    assert app.state["count"] == 5
+    assert app.parent_pointer is None
+    metadata_path = os.path.join(
+        log_dir, project_name, app_id, LocalTrackingClient.METADATA_FILENAME
+    )
+    with open(metadata_path) as f:
+        metadata_parsed = ApplicationMetadataModel.model_validate(json.load(f))
+    assert metadata_parsed.parent_pointer is None
+
+
 def test_fork_children_have_correct_partition_key(tmpdir):
     """Tests that children.jsonl in the parent app directory has the correct
     partition_key for the forked child app. Regression test for #518."""
@@ -655,6 +685,56 @@ def test_that_we_can_read_write_local_tracker(tmp_path):
         )
 
         app.run(halt_after=["state_2"])
+
+
+@pytest.mark.parametrize("sequence_id, expected_n, max_parsed", [(None, 21, 2), (18, 19, 6)])
+def test_load_only_parses_log_lines_after_the_requested_step(
+    tmp_path, monkeypatch, sequence_id, expected_n, max_parsed
+):
+    @action(reads=["n"], writes=["n"])
+    def increment(state: State) -> State:
+        return state.update(n=state["n"] + 1)
+
+    tracker = LocalTrackingClient(project="project", storage_dir=str(tmp_path))
+    app = (
+        ApplicationBuilder()
+        .with_actions(increment)
+        .with_transitions(("increment", "increment", expr("n < 21")))
+        .with_entrypoint("increment")
+        .with_state(n=0)
+        .with_identifiers(app_id="app")
+        .with_tracker(tracker)
+        .build()
+    )
+    for _ in range(21):
+        app.step()
+
+    parsed = []
+    loads = json.loads
+    monkeypatch.setattr(
+        "burr.tracking.client.json.loads", lambda line: parsed.append(line) or loads(line)
+    )
+    loaded = tracker.load(partition_key=None, app_id="app", sequence_id=sequence_id)
+
+    assert loaded["state"]["n"] == expected_n
+    assert loaded["sequence_id"] == expected_n - 1
+    assert len(parsed) <= max_parsed
+
+
+def test_load_uses_the_last_entry_with_the_requested_sequence_id(tmp_path):
+    app_dir = tmp_path / "project" / "app"
+    app_dir.mkdir(parents=True)
+    entries = [
+        dict(type="end_entry", sequence_id=i, action="a", state={"n": n}, exception=None)
+        for n, i in enumerate([0, 1, 1, 2])
+    ]
+    log = "".join(json.dumps(entry) + "\n" for entry in entries)
+    (app_dir / "log.jsonl").write_text(log, encoding="utf-8")
+
+    tracker = LocalTrackingClient(project="project", storage_dir=str(tmp_path))
+    loaded = tracker.load(partition_key=None, app_id="app", sequence_id=1)
+
+    assert loaded["state"]["n"] == 2
 
 
 def test_local_tracking_client_copy():
