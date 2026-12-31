@@ -15,12 +15,14 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from collections import UserList, deque
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from burr.core import Action, Graph
-from burr.core.state import State, register_field_serde
+from burr.core.state import AppendFields, ExtendFields, State, register_field_serde
 from burr.core.typing import TypingSystem
 
 
@@ -147,6 +149,49 @@ def test_state_extend_validate_failure():
     state = State({"foo": "bar"})
     with pytest.raises(ValueError, match="non-extendable"):
         state.extend(foo=["baz", "qux"], bar=["quux"])
+
+
+def test_state_append_and_extend_list_like():
+    state = State({"d": deque([1], maxlen=3), "u": UserList(["a"])})
+
+    appended = state.append(d=2, u="b")
+    assert appended["d"] == deque([1, 2], maxlen=3)
+    assert appended["u"] == UserList(["a", "b"])
+    assert state["d"] == deque([1], maxlen=3)
+    assert state["u"] == UserList(["a"])
+
+    extended = appended.extend(d=(3, 4), u=(x for x in ["c", "d"]))
+    assert extended["d"] == deque([2, 3, 4], maxlen=3)
+    assert extended["u"] == UserList(["a", "b", "c", "d"])
+    assert appended["d"] == deque([1, 2], maxlen=3)
+
+
+def test_state_append_and_extend_non_callable_attr_rejected():
+    bad = SimpleNamespace(append=123, extend=456)
+    state = State({"foo": bad})
+
+    with pytest.raises(ValueError, match="non-appendable"):
+        state.append(foo=1)
+    with pytest.raises(ValueError, match="non-extendable"):
+        state.extend(foo=[1])
+
+    with pytest.raises(ValueError, match="non-appendable"):
+        AppendFields({"foo": 1}).apply_mutate({"foo": bad})
+    with pytest.raises(ValueError, match="non-extendable"):
+        ExtendFields({"foo": [1]}).apply_mutate({"foo": bad})
+
+
+@pytest.mark.parametrize("initial", [{}, {"foo": [1]}])
+@pytest.mark.parametrize("bad_value", ["xy", b"xy", 1, None])
+def test_state_extend_invalid_values_rejected(initial, bad_value):
+    state = State(initial)
+    with pytest.raises(ValueError, match="foo"):
+        state.extend(foo=bad_value)
+
+    raw = dict(initial)
+    with pytest.raises(ValueError, match="foo"):
+        ExtendFields({"foo": bad_value}).apply_mutate(raw)
+    assert raw == initial
 
 
 def test_state_increment():
