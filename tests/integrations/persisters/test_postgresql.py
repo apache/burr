@@ -90,6 +90,59 @@ def test_list_app_ids_is_unique_and_newest_first(postgresql_persister):
     assert postgresql_persister.list_app_ids("list-order") == ["a-app", "z-app"]
 
 
+@pytest.mark.parametrize("sequence_id", [None, 7])
+def test_load_latest_position_within_sequence(postgresql_persister, sequence_id):
+    """Resume from the newest checkpoint even when positions share a sequence ID."""
+    store = postgresql_persister
+    for position in ("draft", "final", "review"):
+        store.save("pk", "app", 7, position, state.State({"step": position}), "completed")
+    store.save("pk", "app", 6, "other", state.State({}), "completed")
+    # draft and final tie on created_at; updating draft first leaves final with
+    # the later ctid, standing in for insertion order. review is backdated, and
+    # the lower sequence gets the newest timestamp of all, so sequence_id must
+    # take precedence over created_at when sequence_id is None.
+    cursor = store.connection.cursor()
+    for position, created_at in (
+        ("draft", "2026-01-01"),
+        ("final", "2026-01-01"),
+        ("review", "2025-01-01"),
+        ("other", "2027-01-01"),
+    ):
+        cursor.execute(
+            "UPDATE testtable SET created_at = %s WHERE partition_key = %s AND position = %s",
+            (created_at, "pk", position),
+        )
+    store.connection.commit()
+
+    checkpoint = store.load("pk", "app", sequence_id)
+    assert checkpoint["position"] == "final"
+    assert checkpoint["state"] == state.State({"step": "final"})
+
+
+def test_load_latest_across_apps_breaks_created_at_ties(postgresql_persister):
+    """With app_id=None, equal created_at values resolve to the later-written row."""
+    store = postgresql_persister
+    for app_id in ("app-a", "app-b", "app-c"):
+        store.save("latest-tie", app_id, 0, "pos", state.State({"app": app_id}), "completed")
+    # app-a and app-b tie on created_at (app-b updated last, so it has the later
+    # ctid); app-c was written last but is backdated.
+    cursor = store.connection.cursor()
+    for app_id, created_at in (
+        ("app-a", "2026-01-01"),
+        ("app-b", "2026-01-01"),
+        ("app-c", "2025-01-01"),
+    ):
+        cursor.execute(
+            "UPDATE testtable SET created_at = %s WHERE partition_key = %s AND app_id = %s",
+            (created_at, "latest-tie", app_id),
+        )
+    store.connection.commit()
+
+    checkpoint = store.load("latest-tie", None)
+    assert checkpoint["app_id"] == "app-b"
+    assert checkpoint["state"] == state.State({"app": "app-b"})
+
+
 def test_load_nonexistent_key(postgresql_persister):
     state_data = postgresql_persister.load("pk", "nonexistent_key")
     assert state_data is None
@@ -226,3 +279,58 @@ async def test_async_list_app_ids_is_unique_and_newest_first(asyncpostgresql_per
 async def test_async_load_nonexistent_key(asyncpostgresql_persister):
     state_data = await asyncpostgresql_persister.load("pk", "nonexistent_key")
     assert state_data is None
+
+
+@pytest.mark.parametrize("sequence_id", [None, 7])
+async def test_async_load_latest_position_within_sequence(asyncpostgresql_persister, sequence_id):
+    """Resume from the newest checkpoint even when positions share a sequence ID."""
+    store = asyncpostgresql_persister
+    for position in ("draft", "final", "review"):
+        await store.save("pk", "app", 7, position, state.State({"step": position}), "completed")
+    await store.save("pk", "app", 6, "other", state.State({}), "completed")
+    # draft and final tie on created_at; updating draft first leaves final with
+    # the later ctid, standing in for insertion order. review is backdated, and
+    # the lower sequence gets the newest timestamp of all, so sequence_id must
+    # take precedence over created_at when sequence_id is None.
+    for position, created_at in (
+        ("draft", "2026-01-01"),
+        ("final", "2026-01-01"),
+        ("review", "2025-01-01"),
+        ("other", "2027-01-01"),
+    ):
+        await store.connection.execute(
+            "UPDATE testtable_async SET created_at = $1 "
+            "WHERE partition_key = $2 AND position = $3",
+            datetime.datetime.fromisoformat(created_at),
+            "pk",
+            position,
+        )
+
+    checkpoint = await store.load("pk", "app", sequence_id)
+    assert checkpoint["position"] == "final"
+    assert checkpoint["state"] == state.State({"step": "final"})
+
+
+async def test_async_load_latest_across_apps_breaks_created_at_ties(asyncpostgresql_persister):
+    """With app_id=None, equal created_at values resolve to the later-written row."""
+    store = asyncpostgresql_persister
+    for app_id in ("app-a", "app-b", "app-c"):
+        await store.save("latest-tie", app_id, 0, "pos", state.State({"app": app_id}), "completed")
+    # app-a and app-b tie on created_at (app-b updated last, so it has the later
+    # ctid); app-c was written last but is backdated.
+    for app_id, created_at in (
+        ("app-a", "2026-01-01"),
+        ("app-b", "2026-01-01"),
+        ("app-c", "2025-01-01"),
+    ):
+        await store.connection.execute(
+            "UPDATE testtable_async SET created_at = $1 "
+            "WHERE partition_key = $2 AND app_id = $3",
+            datetime.datetime.fromisoformat(created_at),
+            "latest-tie",
+            app_id,
+        )
+
+    checkpoint = await store.load("latest-tie", None)
+    assert checkpoint["app_id"] == "app-b"
+    assert checkpoint["state"] == state.State({"app": "app-b"})

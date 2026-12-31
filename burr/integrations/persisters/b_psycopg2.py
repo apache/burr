@@ -180,25 +180,30 @@ class PostgreSQLPersister(persistence.BaseStatePersister):
             partition_key = self.PARTITION_KEY_DEFAULT
         logger.debug("Loading %s, %s, %s", partition_key, app_id, sequence_id)
         cursor = self.connection.cursor()
+        # Within one sequence_id, several positions can exist (the primary key
+        # includes position), so break ties by created_at and then by ctid --
+        # Postgres has no rowid, and ctid approximates insertion order for this
+        # append-mostly table. This mirrors the SQLite persisters' ordering.
         if app_id is None:
             # get latest for all app_ids
             cursor.execute(
                 f"SELECT position, state, sequence_id, app_id, created_at, status FROM {self.table_name} "
                 f"WHERE partition_key = %s "
-                f"ORDER BY CREATED_AT DESC LIMIT 1",
+                f"ORDER BY created_at DESC, ctid DESC LIMIT 1",
                 (partition_key,),
             )
         elif sequence_id is None:
             cursor.execute(
                 f"SELECT position, state, sequence_id, app_id, created_at, status FROM {self.table_name} "
                 f"WHERE partition_key = %s AND app_id = %s "
-                f"ORDER BY sequence_id DESC LIMIT 1",
+                f"ORDER BY sequence_id DESC, created_at DESC, ctid DESC LIMIT 1",
                 (partition_key, app_id),
             )
         else:
             cursor.execute(
                 f"SELECT position, state, sequence_id, app_id, created_at, status FROM {self.table_name} "
-                f"WHERE partition_key = %s AND app_id = %s AND sequence_id = %s ",
+                f"WHERE partition_key = %s AND app_id = %s AND sequence_id = %s "
+                f"ORDER BY created_at DESC, ctid DESC LIMIT 1",
                 (partition_key, app_id, sequence_id),
             )
         row = cursor.fetchone()
