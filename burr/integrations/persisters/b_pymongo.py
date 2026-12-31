@@ -207,7 +207,10 @@ class MongoDBBasePersister(persistence.BaseStatePersister):
                 }
             )
         except DuplicateKeyError as e:
-            raise ValueError(already_exists) from e
+            # A unique index that was added to the collection can also refuse the insert.
+            if self.collection.find_one(key):
+                raise ValueError(already_exists) from e
+            raise
 
     def cleanup(self):
         """Closes the connection to the database."""

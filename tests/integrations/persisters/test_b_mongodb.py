@@ -21,7 +21,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from pymongo.errors import InvalidOperation
+from pymongo.errors import DuplicateKeyError, InvalidOperation
 
 from burr.core import state
 from burr.integrations.persisters.b_mongodb import MongoDBPersister
@@ -94,6 +94,13 @@ def test_step_saved_by_an_older_version_is_not_saved_again(mongodb_persister):
     with pytest.raises(ValueError, match="already exists"):
         mongodb_persister.save("pk", "app_id", 1, "pos", state.State({"a": 2}), "completed")
     assert mongodb_persister.load("pk", "app_id", 1)["state"].get_all() == {"a": 1}
+
+
+def test_conflict_on_another_unique_index_is_not_reported_as_an_existing_step(mongodb_persister):
+    mongodb_persister.collection.create_index("position", unique=True)
+    mongodb_persister.save("pk", "app_id", 1, "pos", state.State({"a": 1}), "completed")
+    with pytest.raises(DuplicateKeyError):
+        mongodb_persister.save("pk", "app_id", 2, "pos", state.State({"a": 2}), "completed")
 
 
 def test_backwards_compatible_persister():
