@@ -2643,9 +2643,14 @@ class ApplicationBuilder(Generic[StateType]):
         self.spawn_from_partition_key = partition_key
         return self
 
-    def _set_sync_state_persister(self):
-        """Inits the synchronous with_state_persister to save the state (local/DB/custom implementations).
-        Moved here to mimic the async case.
+    def _set_sync_state_persister(self) -> LifecycleAdapter:
+        """Creates the lifecycle adapter that saves state with the synchronous persister
+        (local/DB/custom implementations). Moved here to mimic the async case.
+
+        This does not register the adapter on the builder, so building more than once from
+        the same builder does not stack up duplicate persister hooks.
+
+        :return: The adapter to attach to the application being built
         """
         if self.state_persister.is_async():
             raise ValueError(
@@ -2655,7 +2660,7 @@ class ApplicationBuilder(Generic[StateType]):
             )
 
         if not isinstance(self.state_persister, persistence.BaseStateSaver):
-            self.lifecycle_adapters.append(self.state_persister)
+            return self.state_persister
         else:
             # Check if 'is_initialized' exists and is False; raise RuntimeError, else continue if not implemented
             try:
@@ -2666,11 +2671,17 @@ class ApplicationBuilder(Generic[StateType]):
                     )
             except NotImplementedError:
                 pass
-            self.lifecycle_adapters.append(persistence.PersisterHook(self.state_persister))
+            return persistence.PersisterHook(self.state_persister)
 
-    async def _set_async_state_persister(self):
-        """Inits the asynchronous with_state_persister to save the state (local/DB/custom implementations).
-        Moved here to be able to chain methods and delay the execution until we can chain coroutines in abuild().
+    async def _set_async_state_persister(self) -> LifecycleAdapter:
+        """Creates the lifecycle adapter that saves state with the asynchronous persister
+        (local/DB/custom implementations). Moved here to be able to chain methods and delay the
+        execution until we can chain coroutines in abuild().
+
+        This does not register the adapter on the builder, so building more than once from
+        the same builder does not stack up duplicate persister hooks.
+
+        :return: The adapter to attach to the application being built
         """
         if not self.state_persister.is_async():
             raise ValueError(
@@ -2680,7 +2691,7 @@ class ApplicationBuilder(Generic[StateType]):
             )
 
         if not isinstance(self.state_persister, persistence.AsyncBaseStateSaver):
-            self.lifecycle_adapters.append(self.state_persister)
+            return self.state_persister
         else:
             # Check if 'is_initialized' exists and is False; raise RuntimeError, else continue if not implemented
             try:
@@ -2691,7 +2702,7 @@ class ApplicationBuilder(Generic[StateType]):
                     )
             except NotImplementedError:
                 pass
-            self.lifecycle_adapters.append(persistence.PersisterHookAsync(self.state_persister))
+            return persistence.PersisterHookAsync(self.state_persister)
 
     def _identify_state_to_load(self):
         """Helper to determine which state to load."""
@@ -2841,7 +2852,7 @@ class ApplicationBuilder(Generic[StateType]):
                 + "\n".join(f"  - {problem}" for problem in problems)
             )
 
-    def _build_common(self) -> Application:
+    def _build_common(self, extra_adapters: Optional[List[LifecycleAdapter]] = None) -> Application:
         graph = self._get_built_graph()
         _validate_start(self.start, {action.name for action in graph.actions})
         typing_system: TypingSystem[StateType] = (
@@ -2855,7 +2866,7 @@ class ApplicationBuilder(Generic[StateType]):
             partition_key=self.partition_key,
             sequence_id=self.sequence_id,
             entrypoint=self.start,
-            adapter_set=LifecycleAdapterSet(*self.lifecycle_adapters),
+            adapter_set=LifecycleAdapterSet(*self.lifecycle_adapters, *(extra_adapters or [])),
             builder=self,
             fork_parent_pointer=(
                 burr_types.ParentPointer(
@@ -2916,13 +2927,15 @@ class ApplicationBuilder(Generic[StateType]):
         if validate:
             self._validate_graph()
 
+        extra_adapters = []
         if self.state_persister:
-            self._set_sync_state_persister()  # this is used to save the state during application run
+            # this is used to save the state during application run
+            extra_adapters.append(self._set_sync_state_persister())
         if self.state_initializer:
             # sets state, sequence_id, and maybe start
             self._load_from_sync_persister()  # this is used to load application from a previously saved state
 
-        return self._build_common()
+        return self._build_common(extra_adapters)
 
     async def abuild(self, validate: bool = False) -> Application[StateType]:
         """Builds the application for asynchronous runs.
@@ -2965,14 +2978,16 @@ class ApplicationBuilder(Generic[StateType]):
         if validate:
             self._validate_graph()
 
+        extra_adapters = []
         if self.state_persister:
-            await self._set_async_state_persister()  # this is used to save the state during application run
+            # this is used to save the state during application run
+            extra_adapters.append(await self._set_async_state_persister())
 
         if self.state_initializer:
             # sets state, sequence_id, and maybe start
             await self._load_from_async_persister()  # this is used to load application from a previously saved state
 
-        return self._build_common()
+        return self._build_common(extra_adapters)
 
     @property
     def is_async(self) -> bool:
