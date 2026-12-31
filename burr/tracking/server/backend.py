@@ -468,38 +468,42 @@ class LocalBackend(BackendBase, AnnotationsBackendMixin):
         if not os.path.exists(project_filepath):
             return [], 0
             # raise fastapi.HTTPException(status_code=404, detail=f"Project: {project_id} not found")
-        out = []
+        apps = []
         for entry in await aiofilesos.listdir(project_filepath):
             if entry.startswith("."):
                 # skip hidden files/directories
                 continue
             full_path = os.path.join(project_filepath, entry)
-            metadata_path = os.path.join(full_path, "metadata.json")
-            log_path = os.path.join(full_path, "log.jsonl")
             if os.path.isdir(full_path):
-                metadata = await self._load_metadata(metadata_path)
-                app_partition_key = metadata.partition_key
                 # quick, hacky way to do it -- we should really have this be part of the path
                 # But we load it up anyway. TODO -- add partition key to the path
                 # If this is slow you'll want to use the s3-based storage system
                 # Which has an actual index
-                if partition_key is not None and partition_key != app_partition_key:
-                    continue
-                out.append(
-                    schema.ApplicationSummary(
-                        app_id=entry,
-                        partition_key=metadata.partition_key,
-                        first_written=await aiofilesos.path.getctime(full_path),
-                        last_written=await aiofilesos.path.getmtime(full_path),
-                        num_steps=await self.get_number_of_steps(log_path),
-                        tags={},
-                        parent_pointer=metadata.parent_pointer,
-                        spawning_parent_pointer=metadata.spawning_parent_pointer,
-                    )
+                metadata = None
+                if partition_key is not None:
+                    metadata = await self._load_metadata(os.path.join(full_path, "metadata.json"))
+                    if partition_key != metadata.partition_key:
+                        continue
+                apps.append((await aiofilesos.path.getmtime(full_path), entry, full_path, metadata))
+        apps.sort(key=lambda app: app[0], reverse=True)
+        out = []
+        # Counting steps reads the whole log, so only do it for the apps on this page
+        for last_written, app_id, full_path, metadata in apps[offset : offset + limit]:
+            if metadata is None:
+                metadata = await self._load_metadata(os.path.join(full_path, "metadata.json"))
+            out.append(
+                schema.ApplicationSummary(
+                    app_id=app_id,
+                    partition_key=metadata.partition_key,
+                    first_written=await aiofilesos.path.getctime(full_path),
+                    last_written=last_written,
+                    num_steps=await self.get_number_of_steps(os.path.join(full_path, "log.jsonl")),
+                    tags={},
+                    parent_pointer=metadata.parent_pointer,
+                    spawning_parent_pointer=metadata.spawning_parent_pointer,
                 )
-        out = sorted(out, key=lambda x: x.last_written, reverse=True)
-        # TODO -- actually only get the most recent ones rather than reading everything, this is inefficient
-        return out[offset : offset + limit], len(out)
+            )
+        return out, len(apps)
 
     async def get_application_logs(
         self, request: fastapi.Request, project_id: str, app_id: str, partition_key: Optional[str]
