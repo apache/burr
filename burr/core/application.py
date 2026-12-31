@@ -436,7 +436,7 @@ def _run_single_step_streaming_action(
         )
     _validate_result(result, action.name, action.schema)
     _validate_reducer_writes(action, state_update, action.name)
-    yield result, state_update
+    yield result, _state_update(state, state_update)
 
 
 async def _arun_single_step_streaming_action(
@@ -509,7 +509,7 @@ async def _arun_single_step_streaming_action(
     _validate_result(result, action.name, action.schema)
     _validate_reducer_writes(action, state_update, action.name)
     # TODO -- add guard against zero-length stream
-    yield result, state_update
+    yield result, _state_update(state, state_update)
 
 
 def _run_multi_step_streaming_action(

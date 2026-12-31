@@ -2617,6 +2617,64 @@ async def test_astream_result_halt_after_unique_ordered_sequence_id():
     )
 
 
+def test_stream_result_action_wiping_state_keeps_sequence_id():
+    @streaming_action(reads=["prompt"], writes=["response"])
+    def respond(state: State) -> Generator[Tuple[dict, Optional[State]], None, None]:
+        yield {"response": "a"}, None
+        yield {"response": "ab"}, state.update(response="ab").wipe(keep=["prompt", "response"])
+
+    action_tracker = CallCaptureTracker()
+    app = (
+        ApplicationBuilder()
+        .with_actions(respond)
+        .with_transitions(("respond", "respond"))
+        .with_state(prompt="hi", scratch="temporary")
+        .with_entrypoint("respond")
+        .with_hooks(action_tracker)
+        .build()
+    )
+    for expected_sequence_id in range(2):
+        _, streaming_container = app.stream_result(halt_after=["respond"])
+        assert list(streaming_container) == [{"response": "a"}]
+        _, state = streaming_container.get()
+        assert state.get_all() == {
+            "prompt": "hi",
+            "response": "ab",
+            "__SEQUENCE_ID": expected_sequence_id,
+            "__PRIOR_STEP": "respond",
+        }
+    assert [item["sequence_id"] for _, item in action_tracker.post_called] == [0, 1]
+
+
+async def test_astream_result_action_wiping_state_keeps_sequence_id():
+    @streaming_action(reads=["prompt"], writes=["response"])
+    async def respond(state: State) -> AsyncGenerator[Tuple[dict, Optional[State]], None]:
+        yield {"response": "a"}, None
+        yield {"response": "ab"}, state.update(response="ab").wipe(keep=["prompt", "response"])
+
+    action_tracker = CallCaptureTracker()
+    app = (
+        ApplicationBuilder()
+        .with_actions(respond)
+        .with_transitions(("respond", "respond"))
+        .with_state(prompt="hi", scratch="temporary")
+        .with_entrypoint("respond")
+        .with_hooks(action_tracker)
+        .build()
+    )
+    for expected_sequence_id in range(2):
+        _, streaming_container = await app.astream_result(halt_after=["respond"])
+        assert [item async for item in streaming_container] == [{"response": "a"}]
+        _, state = await streaming_container.get()
+        assert state.get_all() == {
+            "prompt": "hi",
+            "response": "ab",
+            "__SEQUENCE_ID": expected_sequence_id,
+            "__PRIOR_STEP": "respond",
+        }
+    assert [item["sequence_id"] for _, item in action_tracker.post_called] == [0, 1]
+
+
 def test_stream_result_halt_after_run_through_streaming():
     """Tests that we can pass through streaming results,
     fully realize them, then get to the streaming results at the end and return the stream
