@@ -652,6 +652,108 @@ async def test_e2e_map_states_async_subgraph(action: SubGraphType):
     assert len(grouped_events) == 3
 
 
+@pytest.mark.parametrize("error", [ValueError, asyncio.CancelledError])
+async def test_async_map_settles_siblings_before_propagating_error(error):
+    """A failed map must not leave a sub-application running into a retry."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+    cleaned_up = asyncio.Event()
+
+    @action(reads=["fail"], writes=[])
+    async def child(state: State) -> State:
+        if state["fail"]:
+            await started.wait()
+            raise error("child failed")
+        started.set()
+        try:
+            await release.wait()
+        finally:
+            await asyncio.sleep(0)  # cleanup itself may need to yield
+            cleaned_up.set()
+        return state
+
+    class Parallel(MapStates):
+        reads = []
+        writes = []
+
+        def is_async(self):
+            return True
+
+        def action(self, state, inputs):
+            return child
+
+        def states(self, state, context, inputs):
+            yield state.update(fail=False)
+            yield state.update(fail=True)
+
+        async def reduce(self, state, states):
+            async for _ in states:
+                pytest.fail("A failed map should not yield partial results")
+            return state
+
+    app = ApplicationBuilder().with_actions(parallel=Parallel()).with_entrypoint("parallel").build()
+    try:
+        with pytest.raises(error):
+            await app.arun(halt_after=["parallel"])
+        assert cleaned_up.is_set()
+    finally:
+        release.set()
+
+
+async def test_cancelling_map_does_not_interrupt_sibling_cleanup():
+    """A cleanup failure in one child must not cancel the others a second time."""
+    started = [asyncio.Event() for _ in range(3)]
+    parked = asyncio.Event()
+    cleaned = set()
+
+    @action(reads=["index"], writes=[])
+    async def child(state: State) -> State:
+        index = state["index"]
+        started[index].set()
+        try:
+            await parked.wait()
+        except asyncio.CancelledError:
+            if index == 0:
+                raise RuntimeError("cleanup failed")
+            # Allow the failure to reach gather while these children are still unwinding.
+            for _ in range(3):
+                await asyncio.sleep(0)
+            cleaned.add(index)
+            raise
+        return state
+
+    class Parallel(MapStates):
+        reads = []
+        writes = []
+
+        def is_async(self):
+            return True
+
+        def action(self, state, inputs):
+            return child
+
+        def states(self, state, context, inputs):
+            for index in range(3):
+                yield state.update(index=index)
+
+        async def reduce(self, state, states):
+            async for _ in states:
+                pytest.fail("A cancelled map should not yield partial results")
+            return state
+
+    app = ApplicationBuilder().with_actions(parallel=Parallel()).with_entrypoint("parallel").build()
+    parent = asyncio.create_task(app.arun(halt_after=["parallel"]))
+    try:
+        await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started)), timeout=5)
+        parent.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await parent
+        assert cleaned == {1, 2}
+    finally:
+        parked.set()
+        await asyncio.gather(parent, return_exceptions=True)
+
+
 def test_e2e_map_actions_and_states_sync():
     """Tests the map states action with a subgraph that is run in parallel.
     Collatz conjecture over different starting points"""
