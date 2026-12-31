@@ -84,12 +84,14 @@ def _render_graphviz(
     output_file_path: Union[str, pathlib.Path],
     view: bool = False,
     write_dot: bool = False,
+    default_format: Optional[str] = None,
 ) -> None:
     """Generate an image file for the graphviz object.
 
     Use graphviz's `.render()` to produce a dot file or open the image
     on the OS (i.e., `view` arg)
     Use .pipe()` to not produce a not file; can't open the image
+    The format comes from the path suffix if there is one, else `default_format`, else png.
     """
     output_file_path = pathlib.Path(output_file_path)
 
@@ -97,7 +99,7 @@ def _render_graphviz(
         # infer format from path; i.e., extract `svg` from the `.svg` suffix
         fmt = output_file_path.suffix.partition(".")[-1]
     else:
-        fmt = "png"
+        fmt = default_format or "png"
 
     path_without_suffix = pathlib.Path(output_file_path.parent, output_file_path.stem)
     if write_dot or view:
@@ -318,6 +320,7 @@ class Graph:
                 output_file_path=output_file_path,
                 view=view,
                 write_dot=write_dot,
+                default_format=engine_kwargs.get("format"),
             )
 
         return digraph
