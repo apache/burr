@@ -304,6 +304,10 @@ class State(Mapping, Generic[StateType]):
         """Applies a given operation to the state, returning a new state"""
 
         new_state = copy.copy(self._state)  # TODO -- restrict to just the read keys
+        # Validate before copying: validation only checks the existing values,
+        # and copying first would mask its error for uncopyable values
+        # (e.g. a generator) with a deepcopy/pickle TypeError.
+        operation.validate(new_state)
         for field in operation.reads():
             # This ensures we only copy the fields that are read by value
             # and copy the others by value
@@ -313,7 +317,6 @@ class State(Mapping, Generic[StateType]):
                 # currently the reads() includes optional fields
                 # We should clean that up, but this is an internal API so not worried now
                 new_state[field] = copy.deepcopy(new_state[field])
-        operation.validate(new_state)
         operation.apply_mutate(
             new_state
         )  # todo -- validate that the write keys are the only different ones
