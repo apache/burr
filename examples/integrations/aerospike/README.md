@@ -23,7 +23,7 @@ This example extends the Burr simple chatbot with durable state in Aerospike. Th
 
 ## Install dependencies
 
-Python 3.10 or newer is required for the Aerospike integration.
+Python 3.10 or newer is required for the synchronous Aerospike integration. The asyncio implementation requires Python 3.11+ and Aerospike Server 8.2.0+.
 
 ```bash
 pip install "apache-burr[aerospike]" openai
@@ -42,7 +42,7 @@ Start a local Aerospike Community Edition database with Docker:
 ```bash
 docker run --name burr-aerospike -d \
   -p 3000:3000 \
-  aerospike/aerospike-server:8.1.2.4
+  aerospike/aerospike-server:8.2.0.2
 ```
 
 Some container runtimes default to a low `nofile` limit. If Aerospike aborts at startup with `1024 system file descriptors not enough, config specified 15000`, add `--ulimit nofile=15000:15000` to the `docker run` command.
@@ -118,3 +118,23 @@ docker run --rm \
   aerospike/aerospike-tools \
   aql -h 127.0.0.1 -c "SELECT * FROM test.burr_state"
 ```
+
+## Async variant
+
+`aerospike_async_local.py` is the asyncio version of the same chatbot. Install
+the independent async extra and run it against Aerospike Server 8.2.0+:
+
+```bash
+pip install "apache-burr[aerospike-sdk]" openai
+python aerospike_async_local.py --prompt "Remember that I like graphs."
+```
+
+Await `persister.initialize()` before building the Burr application with
+`abuild()`. Connect, use, and close the persister on the same event loop.
+When resuming a conversation with an unanswered prompt, the example prints the
+pending response before accepting or processing a new prompt.
+
+The synchronous and asynchronous examples intentionally use separate extras.
+Install both extras only when one application or test environment intentionally
+uses both clients. They share the same on-disk format when configured with the
+same namespace, sets, and key prefix.

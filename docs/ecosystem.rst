@@ -116,7 +116,7 @@ See :doc:`reference/persister` for the full API reference.
      - Document-store persistence via ``pymongo``.
      - :doc:`Reference <reference/persister>`
    * - **Aerospike**
-     - Distributed key-value persistence via the Aerospike Python client.
+     - Distributed key-value persistence via ``aerospike`` (sync) and ``aerospike-sdk`` (async).
      - :doc:`Reference <reference/persister>`
 
 ----

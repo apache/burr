@@ -1,0 +1,380 @@
+{
+  "canonical_json": {
+    "empty_dict": {
+      "expected": "{}",
+      "input": {}
+    },
+    "escapes": {
+      "expected": "{\"newline\":\"a\\nb\",\"quote\":\"\\\"\",\"slash\":\"\\\\\"}",
+      "input": {
+        "newline": "a\nb",
+        "quote": "\"",
+        "slash": "\\"
+      }
+    },
+    "nested": {
+      "expected": "{\"a\":{\"a\":null,\"b\":true},\"unicode\":\"\",\"z\":[3,2,1]}",
+      "input": {
+        "a": {
+          "a": null,
+          "b": true
+        },
+        "unicode": "",
+        "z": [
+          3,
+          2,
+          1
+        ]
+      }
+    }
+  },
+  "format_version": 1,
+  "identities": {
+    "head": [
+      "burr-as",
+      1,
+      "head",
+      "fixture-prefix",
+      "tenant-α",
+      "app-Ω"
+    ],
+    "history": [
+      "burr-as",
+      1,
+      "history",
+      "fixture-prefix",
+      "tenant-α",
+      "app-Ω",
+      42
+    ],
+    "membership": [
+      "burr-as",
+      1,
+      "membership",
+      "fixture-prefix",
+      "tenant-α"
+    ],
+    "membership_page": [
+      "burr-as",
+      1,
+      "membership-page",
+      "fixture-prefix",
+      "tenant-α",
+      7
+    ]
+  },
+  "inputs": {
+    "app_id": "app-Ω",
+    "key_prefix": "fixture-prefix",
+    "overflow_page": 7,
+    "partition_key": "tenant-α",
+    "sequence_id": 42
+  },
+  "keys": {
+    "head": "09a22d9a00b9698e5daf1f1f99b55b0a9214af8a65459eb3b07abe7335427018",
+    "history": "5daaecc391ae84b4ff4d36b01ce156c5d4232f90c64545642e87df8d64bc6a1d",
+    "membership_overflow_page": "30f59467ce5b28921fa1c230631ae8fbcf9d154a0c568767f0d4f258198b287d",
+    "membership_root": "51f12ec414dc432bcf666cb35049b8e942f394fbbd5748fc9ff024abdef5be47"
+  },
+  "validation": {
+    "duplicate_content": [
+      {
+        "existing": {
+          "position": "p",
+          "state": "{}",
+          "status": "completed"
+        },
+        "outcome": "ok",
+        "requested": {
+          "app_id": "app-Ω",
+          "position": "p",
+          "sequence_id": 42,
+          "state": "{}",
+          "status": "completed"
+        },
+        "value": null
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "existing": {
+          "position": "p",
+          "state": "{}",
+          "status": "completed"
+        },
+        "message": "Checkpoint content mismatch for app_id=app-Ω sequence_id=42: position differs",
+        "outcome": "error",
+        "requested": {
+          "app_id": "app-Ω",
+          "position": "q",
+          "sequence_id": 42,
+          "state": "{}",
+          "status": "completed"
+        }
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "existing": {
+          "position": "p",
+          "state": "{}",
+          "status": "completed"
+        },
+        "message": "Checkpoint content mismatch for app_id=app-Ω sequence_id=42: state differs",
+        "outcome": "error",
+        "requested": {
+          "app_id": "app-Ω",
+          "position": "p",
+          "sequence_id": 42,
+          "state": "{\"x\":1}",
+          "status": "completed"
+        }
+      }
+    ],
+    "head_identities": [
+      {
+        "input": {
+          "app_id": "app-Ω",
+          "key_prefix": "\"fixture-prefix\"",
+          "partition": "\"tenant-α\"",
+          "sequence_id": 42
+        },
+        "outcome": "ok",
+        "value": [
+          42,
+          null
+        ]
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "input": {
+          "app_id": "app-Ω",
+          "key_prefix": "\"fixture-prefix\"",
+          "partition": "\"other\"",
+          "sequence_id": 42
+        },
+        "message": "Head record partition identity does not match the requested identity",
+        "outcome": "error"
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "input": {
+          "app_id": "app-Ω",
+          "key_prefix": "\"other\"",
+          "partition": "\"tenant-α\"",
+          "sequence_id": 42
+        },
+        "message": "Head record key_prefix does not match the requested key_prefix",
+        "outcome": "error"
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "input": {
+          "app_id": "other",
+          "key_prefix": "\"fixture-prefix\"",
+          "partition": "\"tenant-α\"",
+          "sequence_id": 42
+        },
+        "message": "Head record app_id does not match the requested app_id",
+        "outcome": "error"
+      },
+      {
+        "input": {
+          "app_id": "app-Ω",
+          "key_prefix": "\"fixture-prefix\"",
+          "member_confirm": true,
+          "partition": "\"tenant-α\"",
+          "sequence_id": 42
+        },
+        "outcome": "ok",
+        "value": [
+          42,
+          true
+        ]
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "input": {
+          "app_id": "app-Ω",
+          "key_prefix": "\"fixture-prefix\"",
+          "member_confirm": false,
+          "partition": "\"tenant-α\"",
+          "sequence_id": 42
+        },
+        "message": "Head membership confirmation must be true when present",
+        "outcome": "error"
+      }
+    ],
+    "history_identities": [
+      {
+        "input": {
+          "app_id": "app-Ω",
+          "created_at": "2026-01-02T03:04:05.123456+00:00",
+          "key_prefix": "\"fixture-prefix\"",
+          "partition": "\"tenant-α\"",
+          "position": "position",
+          "sequence_id": 42,
+          "state": "{}",
+          "status": "completed"
+        },
+        "outcome": "ok",
+        "value": null
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "input": {
+          "app_id": "app-Ω",
+          "created_at": "2026-01-02T03:04:05.123456+00:00",
+          "key_prefix": "\"fixture-prefix\"",
+          "partition": "\"tenant-α\"",
+          "position": "position",
+          "sequence_id": 43,
+          "state": "{}",
+          "status": "completed"
+        },
+        "message": "History record sequence_id does not match the requested sequence_id",
+        "outcome": "error"
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "input": {
+          "app_id": "app-Ω",
+          "created_at": "2026-01-02T03:04:05.123456+00:00",
+          "key_prefix": "\"fixture-prefix\"",
+          "partition": "\"other\"",
+          "position": "position",
+          "sequence_id": 42,
+          "state": "{}",
+          "status": "completed"
+        },
+        "message": "History record partition identity does not match the requested identity",
+        "outcome": "error"
+      }
+    ],
+    "membership_maps": [
+      {
+        "input": {
+          "app_ids": {
+            "a": 1
+          }
+        },
+        "outcome": "ok",
+        "value": {
+          "a": 1
+        }
+      },
+      {
+        "input": {
+          "app_ids": {}
+        },
+        "outcome": "ok",
+        "value": {}
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "input": {},
+        "message": "Membership page lacks a usable application-ID map",
+        "outcome": "error"
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "input": {
+          "app_ids": [
+            "a"
+          ]
+        },
+        "message": "Membership page lacks a usable application-ID map",
+        "outcome": "error"
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "input": {
+          "app_ids": null
+        },
+        "message": "Membership page lacks a usable application-ID map",
+        "outcome": "error"
+      }
+    ],
+    "sequence_ids": [
+      {
+        "input": 0,
+        "outcome": "ok",
+        "value": null
+      },
+      {
+        "input": -9223372036854775808,
+        "outcome": "ok",
+        "value": null
+      },
+      {
+        "input": 9223372036854775807,
+        "outcome": "ok",
+        "value": null
+      },
+      {
+        "exception": "ValueError",
+        "input": true,
+        "message": "sequence_id must be a 64-bit signed integer, got True (type bool)",
+        "outcome": "error"
+      },
+      {
+        "exception": "ValueError",
+        "input": 1.0,
+        "message": "sequence_id must be a 64-bit signed integer, got 1.0 (type float)",
+        "outcome": "error"
+      },
+      {
+        "exception": "ValueError",
+        "input": "1",
+        "message": "sequence_id must be a 64-bit signed integer, got '1' (type str)",
+        "outcome": "error"
+      },
+      {
+        "exception": "ValueError",
+        "input": -9223372036854775809,
+        "message": "sequence_id -9223372036854775809 is outside the signed 64-bit integer range",
+        "outcome": "error"
+      },
+      {
+        "exception": "ValueError",
+        "input": 9223372036854775808,
+        "message": "sequence_id 9223372036854775808 is outside the signed 64-bit integer range",
+        "outcome": "error"
+      }
+    ],
+    "tail_pages": [
+      {
+        "input": 0,
+        "outcome": "ok",
+        "value": 0
+      },
+      {
+        "input": 9223372036854775807,
+        "outcome": "ok",
+        "value": 9223372036854775807
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "input": -1,
+        "message": "Membership root tail_page must be a non-negative signed integer",
+        "outcome": "error"
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "input": true,
+        "message": "Membership root tail_page must be a non-negative signed integer",
+        "outcome": "error"
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "input": 1.0,
+        "message": "Membership root tail_page must be a non-negative signed integer",
+        "outcome": "error"
+      },
+      {
+        "exception": "AerospikePersistenceConsistencyError",
+        "input": "1",
+        "message": "Membership root tail_page must be a non-negative signed integer",
+        "outcome": "error"
+      }
+    ]
+  }
+}

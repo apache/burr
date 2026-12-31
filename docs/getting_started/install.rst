@@ -137,7 +137,13 @@ This installs the dependencies for Redis.
 
     pip install "apache-burr[aerospike]"
 
-This installs the dependencies for Aerospike. It requires Python 3.10 or newer; Burr core remains compatible with Python 3.9.
+This installs the legacy-client dependencies for the synchronous Aerospike persister. It requires Python 3.10 or newer; Burr core remains compatible with Python 3.9.
+
+.. code-block:: bash
+
+    pip install "apache-burr[aerospike-sdk]"
+
+This installs only ``aerospike-sdk`` for the asynchronous Aerospike persister; it does not install the legacy ``aerospike`` client. The async integration requires Python 3.11 or newer and Aerospike Server 8.2.0 or newer. Applications intentionally using both the synchronous and asynchronous persisters should install both extras explicitly, as should compatibility-test environments.
 
 .. code-block:: bash
 

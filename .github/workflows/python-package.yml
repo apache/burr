@@ -121,6 +121,37 @@ jobs:
         run: |
           python -m pytest tests/integrations/test_bip0042_bedrock.py -v
 
+  test-aerospike-dual-client:
+    runs-on: ubuntu-latest
+    services:
+      aerospike:
+        image: aerospike/aerospike-server:8.2.0.2
+        ports:
+          - 3000:3000
+        options: >-
+          --health-cmd "asinfo -v build"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The async aerospike-sdk integration supports Python 3.11+ only.
+        python-version: ['3.11', '3.12']
+
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: |
+          python -m pip install -e ".[tests]"
+      - name: Run synchronous/asynchronous Aerospike compatibility tests
+        run: |
+          BURR_CI_INTEGRATION_TESTS=true python -m pytest tests/integrations/persisters/test_b_aerospike.py tests/integrations/persisters/test_b_aerospike_sdk.py tests/integrations/persisters/test_b_aerospike_sdk_wire_format.py -v
+
   validate-examples:
     runs-on: ubuntu-latest
     steps:
@@ -159,7 +190,7 @@ jobs:
         ports:
           - 6379:6379
       aerospike:
-        image: aerospike/aerospike-server:8.1.2.4
+        image: aerospike/aerospike-server:8.2.0.2
         ports:
           - 3000:3000
         options: >-
