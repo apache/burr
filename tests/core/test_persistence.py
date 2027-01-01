@@ -15,12 +15,15 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import datetime
 import pickle
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
+import pydantic
 import pytest
 
-from burr.core import State
+from burr.core import ApplicationBuilder, State, action
 from burr.core.persistence import InMemoryPersister, SQLLitePersister
 
 
@@ -78,6 +81,49 @@ def test_load_latest_position_within_sequence(initializing_persistence, sequence
     checkpoint = store.load("pk", "app", sequence_id)
     assert checkpoint["position"] == "final"
     assert checkpoint["state"] == State({"step": "final"})
+
+
+class Message(pydantic.BaseModel):
+    id: uuid.UUID
+    sent_at: datetime.datetime
+
+
+@pytest.mark.filterwarnings("ignore:Deserializing pydantic class")
+def test_app_resumes_with_pydantic_model_that_has_a_datetime(persistence):
+    """A run must not fail while saving a model whose fields are not JSON types."""
+    if hasattr(persistence, "initialize"):
+        persistence.initialize()
+    message = Message(id=uuid.UUID(int=1), sent_at=datetime.datetime(2026, 12, 31, 10))
+
+    @action(reads=[], writes=["message"])
+    def receive(state: State) -> State:
+        return state.update(message=message)
+
+    @action(reads=["message"], writes=["year"])
+    def read(state: State) -> State:
+        return state.update(year=state["message"].sent_at.year)
+
+    def build():
+        return (
+            ApplicationBuilder()
+            .with_actions(receive, read)
+            .with_transitions(("receive", "read"))
+            .with_identifiers(app_id="app_id", partition_key="partition_key")
+            .initialize_from(
+                persistence,
+                resume_at_next_action=True,
+                default_state={},
+                default_entrypoint="receive",
+            )
+            .with_state_persister(persistence)
+            .build()
+        )
+
+    build().run(halt_after=["receive"])
+    resumed = build()
+    assert resumed.state["message"] == message
+    *_, state = resumed.run(halt_after=["read"])
+    assert state["year"] == 2026
 
 
 def test_persistence_returns_none_when_no_state(persistence):
@@ -372,7 +418,6 @@ from typing import Tuple
 import aiosqlite
 import pytest
 
-from burr.core import ApplicationBuilder, State, action
 from burr.core.persistence import AsyncInMemoryPersister
 from burr.integrations.persisters.b_aiosqlite import AsyncSQLitePersister
 

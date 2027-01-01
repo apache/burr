@@ -17,8 +17,13 @@
 
 # try to import to serialize Pydantic Objects
 import importlib
+import json
+import re
+import uuid
 import warnings
-from typing import List, Optional
+from collections import deque
+from pathlib import PurePath
+from typing import Any, Iterator, List, Optional
 
 import pydantic
 
@@ -56,10 +61,60 @@ def _is_module_allowed(module_name: str, allowlist: Optional[List[str]]) -> bool
     return False
 
 
+def _to_json_types(value: Any) -> Any:
+    """Converts the values that JSON can't hold, such as a ``datetime``, and keeps all others.
+
+    Values that would be lost or changed also stay as they are, so that persisters reject them:
+    secrets would become asterisks, patterns would lose their flags, tuples used as keys would
+    become text, and reading an iterator would empty it for the running application. Bytes could
+    load as other bytes, if the model reads text as base64.
+
+    :param value: a dumped model, or a value inside it.
+    :return: the value, converted if needed.
+    """
+    if value is None or isinstance(value, (str, int, float)):
+        return value
+    if isinstance(value, dict):
+        result = {}
+        for k, v in value.items():
+            key = _to_json_types(k)
+            # A list can't be a key, so a tuple or an Enum with a tuple as value stays as it is.
+            result[k if isinstance(key, (list, dict)) else key] = _to_json_types(v)
+        # JSON turns keys into text, so two keys such as 1 and "1" can become one. Then return the
+        # dict unchanged, so that converting it doesn't hide the error that persisters raise.
+        texts = {json.dumps(k) if k is None or isinstance(k, (int, float)) else k for k in result}
+        return result if len(texts) == len(value) else value
+    if isinstance(value, (list, tuple, set, frozenset, deque)):
+        return [_to_json_types(item) for item in value]
+    if hasattr(value, "get_secret_value"):
+        return value
+    if isinstance(value, (Iterator, re.Pattern, bytes, bytearray)):
+        return value
+    # Pydantic can't convert a PurePosixPath, and version 2.0 can't convert a UUID.
+    if isinstance(value, (PurePath, uuid.UUID)):
+        return str(value)
+    # Not at the top of the file: with pydantic 1 that import fails, and Burr would then skip this
+    # serializer and save models as plain text without an error.
+    from pydantic_core import to_jsonable_python
+
+    try:
+        return to_jsonable_python(value)
+    except Exception:  # not a type that pydantic knows
+        return value
+
+
 @serde.serialize.register(pydantic.BaseModel)
 def serialize_pydantic(value: pydantic.BaseModel, **kwargs) -> dict:
-    """Uses pydantic to dump the model to a dictionary and then adds the __pydantic_class to the dictionary."""
-    _dict = value.model_dump()
+    """Uses pydantic to dump the model to a dictionary and then adds the __pydantic_class to the dictionary.
+
+    Values that JSON can't hold, such as a ``datetime`` or a ``UUID``, are converted so that
+    persisters can store the result. If the field also accepts the stored form as another type,
+    such as ``Any``, ``datetime | str`` or ``datetime | date``, the value can load as that type.
+    Secrets are not converted.
+    """
+    # Not model_dump(mode="json"): it also runs serializers with when_used="json", which can mask
+    # or round a value that has to come back unchanged.
+    _dict = _to_json_types(value.model_dump())
     _dict[serde.KEY] = "pydantic"
     # get qualified name of pydantic class. The module name should be fully qualified.
     _dict["__pydantic_class"] = f"{value.__class__.__module__}.{value.__class__.__name__}"
@@ -103,7 +158,13 @@ def deserialize_pydantic(
 
     module = importlib.import_module(module_name)
     pydantic_class = getattr(module, class_name)
-    return pydantic_class.model_validate(value)
+    # A "before" validator may change its input, so keep a copy for the second try.
+    original = _to_json_types(value)
+    try:
+        return pydantic_class.model_validate(value)
+    except pydantic.ValidationError:
+        # Strict models don't accept a datetime or tuple in its stored form.
+        return pydantic_class.model_validate(original, strict=False)
 
 
 class SecurityWarning(Warning):
