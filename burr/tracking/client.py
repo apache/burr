@@ -82,6 +82,7 @@ from burr.tracking.common.models import (
     InitializeStreamModel,
     PointerModel,
 )
+from burr.tracking.common.tags import TAGS_FILENAME, TagAssertion
 from burr.visibility import ActionSpan
 
 logger = logging.getLogger(__name__)
@@ -165,6 +166,7 @@ class LocalTrackingClient(
     GRAPH_FILENAME = "graph.json"
     METADATA_FILENAME = "metadata.json"
     LOG_FILENAME = "log.jsonl"
+    TAGS_FILENAME = TAGS_FILENAME
     CHILDREN_FILENAME = (
         "children.jsonl"  # any applications that are spawned or forked will show up here
     )
@@ -400,6 +402,7 @@ class LocalTrackingClient(
         application_graph: "ApplicationGraph",
         parent_pointer: Optional[burr_types.ParentPointer],
         spawning_parent_pointer: Optional[burr_types.ParentPointer],
+        tags: Optional[Dict[str, str]] = None,
         **future_kwargs: Any,
     ):
         self._ensure_dir_structure(app_id)
@@ -410,6 +413,8 @@ class LocalTrackingClient(
             errors="replace",
         )
 
+        # Tags are appended on every build, including resumes, before the early returns below
+        self._append_tags(app_id, tags)
         graph_path = os.path.join(self.storage_dir, app_id, self.GRAPH_FILENAME)
         if os.path.exists(graph_path):
             logger.info(f"Graph already exists at {graph_path}. Not overwriting.")
@@ -439,6 +444,30 @@ class LocalTrackingClient(
             app_id,
             partition_key=partition_key,
         )
+
+    def _append_tags(self, app_id: str, tags: Optional[Dict[str, str]]):
+        """Appends a line per tag to the app's ``tags.jsonl``. Stored tags are only ever added to:
+        readers take every distinct name and value in the file (see
+        :func:`burr.tracking.common.tags.aggregate_tags`).
+
+        The lines go in one ``O_APPEND`` write, so a build's tags land together and concurrent
+        writers don't interleave mid-line. The tracker must never stop the application from being
+        built, so a failed write only logs a warning.
+        """
+        if not tags:
+            return
+        path = os.path.join(self.storage_dir, app_id, self.TAGS_FILENAME)
+        data = "".join(
+            TagAssertion(name=name, value=value).to_json_line() for name, value in tags.items()
+        ).encode("utf-8")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+            try:
+                os.write(fd, data)
+            finally:
+                os.close(fd)
+        except OSError as e:
+            logger.warning(f"Could not store tags {tags} in {path}: {e}")
 
     def _append_write_line(self, model: pydantic.BaseModel):
         self.f.write(model.model_dump_json() + "\n")

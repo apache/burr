@@ -53,7 +53,8 @@ class ApplicationSummary(pydantic.BaseModel):
     first_written: datetime.datetime
     last_written: datetime.datetime
     num_steps: int
-    tags: Dict[str, str]
+    # Each tag name maps to every value the app has been tagged with, sorted
+    tags: Dict[str, List[str]]
     parent_pointer: Optional[PointerModel] = None
     spawning_parent_pointer: Optional[PointerModel] = None
 

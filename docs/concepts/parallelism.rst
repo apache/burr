@@ -525,6 +525,7 @@ The default behavior is to cascade all the following constructs through to the p
 1. Tracking (given by the :py:meth:`burr.core.application.ApplicationBuilder.with_tracker` function in :py:class:`ApplicationBuilder <burr.core.application.ApplicationBuilder>`)
 2. State saving/persistence (given by the :py:meth:`burr.core.application.ApplicationBuilder.with_state_persister` function in :py:class:`burr.core.application.ApplicationBuilder`)
 3. State loading (given by the :py:meth:`burr.core.application.ApplicationBuilder.initialize_from` function in :py:class:`burr.core.application.ApplicationBuilder`)
+4. Application tags (given by the :py:meth:`burr.core.application.ApplicationBuilder.with_tags` function, see :ref:`tags <tracking-tags>`)
 
 These will then be passed to the corresponding sub-application tasks. If any of these objects implement a `.copy()` method, that will be called. Otherwise the same instance will be created. Not the tracker/persister/loader must be serializable
 to work in non-multithreaded executors, and thread-safe to work in multithreaded instances.
@@ -541,6 +542,7 @@ The function will be called for every instance of the sub-application.
 1. Overriding the tracker :py:meth:`burr.core.parallelism.MapStatesAndAction.tracker`
 2. Overriding the persister :py:meth:`burr.core.parallelism.MapStatesAndAction.state_persister`
 3. Overriding the loader :py:meth:`burr.core.parallelism.MapStatesAndAction.state_initializer`
+4. Overriding the tags :py:meth:`burr.core.parallelism.MapStatesAndAction.sub_application_tags` (return ``None`` for no tags, or a dictionary of tags)
 
 You can also set the corresponding fields in the :py:class:`burr.core.parallelism.SubGraphTask` object on a per-task basis,
 if you are using the lower-level API.

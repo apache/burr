@@ -118,6 +118,9 @@ def user_input(state: State, max_drafts: int, poem_types: List[str], poem_subjec
 
 
 class GenerateAllPoems(MapStates):
+    # Each sub-application (one per poem type) inherits the parent application's tags, so you can
+    # filter the parent and all its poems together in the UI. To give them other tags, override
+    # ``sub_application_tags()`` to return a dictionary, or ``None`` for no tags.
     def states(
         self, state: State, context: ApplicationContext, inputs: Dict[str, Any]
     ) -> SyncOrAsyncGenerator[State]:
@@ -175,6 +178,7 @@ def application_multithreaded() -> Application:
             ("generate_all_poems", "final_results"),
         )
         .with_tracker(project="demo:parallel_agents")
+        .with_tags({"example": "parallel-poems", "executor": "threads"})
         .with_entrypoint("user_input")
         .build()
     )
@@ -192,6 +196,7 @@ def application(app_id: Optional[str] = None) -> Application:
             ("generate_all_poems", "final_results"),
         )
         .with_tracker(project="demo:parallel_agents_fault_tolerance")
+        .with_tags({"example": "parallel-poems", "executor": "ray"})
         .with_parallel_executor(RayExecutor)
         .with_state_persister(persister)
         .initialize_from(

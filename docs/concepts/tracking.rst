@@ -97,6 +97,59 @@ For example, to debug your Burr Application, you'd have some control flow like t
         .build()
     )
 
+.. _tracking-tags:
+
+Tagging applications
+^^^^^^^^^^^^^^^^^^^^
+
+Tag an application so you can find it later, for example by environment or prompt version:
+
+.. code-block:: python
+
+    app = (
+        ApplicationBuilder()
+        .with_graph(base_graph) # your graph
+        .with_entrypoint("SOME_ENTRYPOINT")
+        .with_tags({"env": "prod", "prompt": "v3"})
+        .with_tracker("local", project="support-bot")
+        .build()
+    )
+
+Tag names and values are strings. A name has no ``:`` or ``*``, and a value has no ``*``. These tag
+the whole application, unlike :ref:`action tags <actions>` (``@action(..., tags=[...])``), which
+group actions within its graph. An application has at most 64 tags per build, with names of at most
+128 characters and values of at most 512.
+
+Stored tags are only ever added to. When you build an application again with the same ``app_id``
+(for example, to resume it), its new tags are added to the stored ones. If a tag gets a new value,
+the application then has both values, so a name maps to a list of values: ``{"env": ["dev",
+"prod"]}``. Building the application without a tag, or without any tags, keeps the stored ones.
+
+Sub-applications that :ref:`parallelism <parallelism>` launches (``MapStates``, ``MapActions``,
+``MapActionsAndStates`` and ``map_reduce_action``) inherit their parent's tags, like the tracker.
+Override ``sub_application_tags()`` on the action to return ``None`` (no tags) or other tags
+instead. With the task-level API, pass ``tags=context.tags`` to a ``SubGraphTask`` to inherit
+them. Applications forked from another one, or built by hand inside a step, don't inherit tags,
+and an action can read its application's tags from ``__context.tags``.
+
+The Burr UI shows each tag value in the app list, and clicking one lists only the apps with it. The
+REST API (``?tag=...``, repeatable) and the MCP endpoint's ``list_apps`` (``tags=[...]``) take
+filters, and an app is listed if it matches all of them:
+
+- ``env:prod``: the app has the value ``prod`` for ``env``.
+- ``env:*``: the app has some value for ``env``.
+- ``prompt:v3*``: the app has a value for ``prompt`` that starts with ``v3``.
+
+Matching is case-sensitive. A ``*`` anywhere else is an error, and so is filtering on the same name
+twice. If a tag has several values, a filter matches if any of them does.
+
+The local tracker appends the tags to ``tags.jsonl`` in the application's directory, one line per
+tag and build.
+
+The S3 tracker writes each build's tags into the ``metadata.json`` it uploads, and the S3 tracking
+server indexes them, so tags and tag filters work the same with either. Tags written by an S3
+tracker are visible once the server has indexed that file.
+
 ---------------
 Tracking Server
 ---------------
@@ -187,7 +240,8 @@ The tools read from the same backend as the UI:
      - What it returns
    * - ``inspect`` (default)
      - ``list_projects``, ``list_apps``
-     - Projects and apps (runs), most recently written first
+     - Projects and apps (runs), most recently written first. ``list_apps`` can filter by
+       :ref:`tags <tracking-tags>`.
    * -
      - ``get_app``
      - The graph and one line per step (the last 50 by default), no state

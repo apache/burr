@@ -111,3 +111,24 @@ class LogFile(IndexedModel):
     tracker_id = fields.CharField(max_length=255)
     min_sequence_id = fields.IntField()
     max_sequence_id = fields.IntField()
+
+
+class ApplicationTag(Model):
+    """One tag value of an application. An application's tags are all its rows, so a name can have
+    several values, and indexing the same tag twice adds nothing (see
+    :mod:`burr.tracking.common.tags`)."""
+
+    id = fields.IntField(pk=True)
+    application = fields.ForeignKeyField(
+        "models.Application", related_name="tags", index=True, on_delete=fields.CASCADE
+    )
+    name = fields.CharField(max_length=128)
+    value = fields.CharField(max_length=512)
+    # "tracker" for tags set in code, "user" for ones added later (for example, from the UI)
+    source = fields.CharField(max_length=32, default="tracker")
+    created_at = fields.DatetimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = (("application", "name", "value"),)
+        # Serves name:value, name:* and name:prefix* filters
+        indexes = (("name", "value"),)

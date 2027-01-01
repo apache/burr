@@ -84,11 +84,14 @@ export class DefaultService {
    *
    * :param request: FastAPI request
    * :param project_id: project name
+   * :param tag: tag filters, each ``name:value``, ``name:*`` (has the tag) or ``name:prefix*``.
+   * An app is listed if it matches all of them.
    * :return: a list of projects visible by the user
    * @param projectId
    * @param partitionKey
    * @param limit
    * @param offset
+   * @param tag
    * @returns ApplicationPage Successful Response
    * @throws ApiError
    */
@@ -96,7 +99,8 @@ export class DefaultService {
     projectId: string,
     partitionKey: string,
     limit: number = 100,
-    offset?: number
+    offset?: number,
+    tag?: Array<string>
   ): CancelablePromise<ApplicationPage> {
     return __request(OpenAPI, {
       method: 'GET',
@@ -107,7 +111,8 @@ export class DefaultService {
       },
       query: {
         limit: limit,
-        offset: offset
+        offset: offset,
+        tag: tag
       },
       errors: {
         422: `Validation Error`

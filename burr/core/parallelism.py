@@ -83,6 +83,7 @@ class RunnableGraph:
 TrackerBehavior = Union[Literal["cascade"], None, TrackingClient]
 StatePersisterBehavior = Union[Literal["cascade"], BaseStateSaver, LifecycleAdapter, None]
 StateInitializerBehavior = Union[Literal["cascade"], BaseStateLoader, LifecycleAdapter, None]
+TagBehavior = Union[Literal["cascade"], Dict[str, str], None]
 
 AdapterType = TypeVar("AdapterType", bound=Union[BaseStateSaver, BaseStateLoader, LifecycleAdapter])
 
@@ -102,6 +103,8 @@ class SubGraphTask:
     tracker: Optional[TrackingClient] = None
     state_persister: Optional[BaseStateSaver] = None
     state_initializer: Optional[BaseStateLoader] = None
+    # Tags for the sub-application. To inherit the parent's, pass ``context.tags``.
+    tags: Optional[Dict[str, str]] = None
 
     def _create_app_builder(self, parent_context: ApplicationIdentifiers) -> ApplicationBuilder:
         builder = (
@@ -120,6 +123,8 @@ class SubGraphTask:
         )
         if self.tracker is not None:
             builder = builder.with_tracker(self.tracker)  # TODO -- move this into the adapter
+        if self.tags:
+            builder = builder.with_tags(self.tags)
 
         # In this case we want to persist the state for the app
         if self.state_persister is not None:
@@ -505,6 +510,7 @@ class MapActionsAndStates(TaskBasedParallelAction):
             # In the case that they are not the same, we want to cascade the persister separately
             else:
                 state_persister = _cascade_adapter(self.state_persister(), context.state_persister)
+            tag_behavior = self.sub_application_tags()
             return SubGraphTask(
                 graph=RunnableGraph.create(action),
                 inputs=inputs,
@@ -513,6 +519,7 @@ class MapActionsAndStates(TaskBasedParallelAction):
                 tracker=tracker,
                 state_persister=state_persister,
                 state_initializer=state_initializer,
+                tags=dict(context.tags) if tag_behavior == "cascade" else tag_behavior,
             )
 
         def _tasks() -> Generator[SubGraphTask, None, None]:
@@ -583,6 +590,23 @@ class MapActionsAndStates(TaskBasedParallelAction):
 
         Note this is global -- if you want to override it on a per-subgraph basis, you'll need to use the task-level API.
 
+
+        :param kwargs: Additional arguments, reserverd for later
+        :return: the specified behavior
+        """
+        return "cascade"
+
+    def sub_application_tags(self, **kwargs) -> TagBehavior:
+        """Application tags for the sub-applications (see :py:meth:`ApplicationBuilder.with_tags`).
+        These are not this action's own tags (``Action.tags``), which group actions in a graph.
+
+        This can either be:
+        - "cascade": inherit the parent application's tags
+        - None: no tags
+        - A dictionary: use these tags instead
+
+        Note this is global -- if you want to set tags per subgraph, you'll need to use the
+        task-level API (:py:class:`SubGraphTask` has a ``tags`` field).
 
         :param kwargs: Additional arguments, reserverd for later
         :return: the specified behavior

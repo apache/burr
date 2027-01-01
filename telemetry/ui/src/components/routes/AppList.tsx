@@ -18,18 +18,18 @@
  */
 
 import { useQuery } from 'react-query';
-import { Navigate, useParams } from 'react-router';
 import { Loading } from '../common/loading';
-import { ApplicationSummary, DefaultService } from '../../api';
+import { ApiError, ApplicationSummary, DefaultService } from '../../api';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../common/table';
 import { DateTimeDisplay } from '../common/dates';
 import { useEffect, useState } from 'react';
 import { FunnelIcon, MinusIcon, PlusIcon } from '@heroicons/react/24/outline';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { MdForkRight } from 'react-icons/md';
 import { RiCornerDownRightLine } from 'react-icons/ri';
 import React from 'react';
 import { Paginator } from '../common/pagination';
+import { Chip } from '../common/chip';
 
 const StepCountHeader = (props: {
   displayZeroCount: boolean;
@@ -53,6 +53,8 @@ const StepCountHeader = (props: {
 const isNullPartitionKey = (partitionKey: string | null) => {
   return partitionKey === null || partitionKey === '__none__';
 };
+
+const tagName = (tag: string) => tag.split(':')[0];
 
 const getForkID = (app: ApplicationSummary) => {
   if (app.parent_pointer) {
@@ -85,6 +87,8 @@ const AppSubList = (props: {
   parentHovered?: boolean;
   depth?: number;
   displayPartitionKey: boolean;
+  displayTags: boolean;
+  addTagFilter: (tag: string) => void;
 }) => {
   const [subAppsExpanded, setSubAppsExpanded] = useState(false);
 
@@ -139,6 +143,28 @@ const AppSubList = (props: {
             {app.app_id}
           </div>
         </TableCell>
+        {props.displayTags && (
+          <TableCell>
+            <div className="flex flex-row flex-wrap gap-1">
+              {Object.entries(app.tags).flatMap(([name, values]) =>
+                values.map((value) => {
+                  const tag = `${name}:${value}`;
+                  return (
+                    <Chip
+                      key={tag}
+                      label={tag}
+                      chipType="tag"
+                      onClick={(e) => {
+                        props.addTagFilter(tag);
+                        e.stopPropagation();
+                      }}
+                    />
+                  );
+                })
+              )}
+            </div>
+          </TableCell>
+        )}
         <TableCell>
           <DateTimeDisplay date={app.last_written} mode="long" />
         </TableCell>
@@ -183,6 +209,8 @@ const AppSubList = (props: {
               <AppSubList
                 key={subApp.app_id}
                 displayPartitionKey={props.displayPartitionKey}
+                displayTags={props.displayTags}
+                addTagFilter={props.addTagFilter}
                 app={subApp}
                 navigate={props.navigate}
                 projectId={props.projectId}
@@ -199,7 +227,11 @@ const AppSubList = (props: {
 /**
  * List of applications. Purely rendering a list, also sorts them.
  */
-export const AppListTable = (props: { apps: ApplicationSummary[]; projectId: string }) => {
+export const AppListTable = (props: {
+  apps: ApplicationSummary[];
+  projectId: string;
+  addTagFilter: (tag: string) => void;
+}) => {
   const appsCopy = [...props.apps];
   const [displayZeroCount, setDisplayZeroCount] = useState(true);
   const navigate = useNavigate();
@@ -229,6 +261,7 @@ export const AppListTable = (props: { apps: ApplicationSummary[]; projectId: str
   const anyHavePartitionKey = rootAppsToDisplay.some(
     (app) => !isNullPartitionKey(app.partition_key)
   );
+  const anyHaveTags = rootAppsToDisplay.some((app) => Object.keys(app.tags).length > 0);
 
   const tableRef = React.createRef<HTMLDivElement>();
   const [tableHeight, setTableHeight] = useState('auto');
@@ -269,6 +302,7 @@ export const AppListTable = (props: { apps: ApplicationSummary[]; projectId: str
           <TableRow>
             {anyHavePartitionKey && <TableHeader>Partition Key</TableHeader>}
             <TableHeader>ID</TableHeader>
+            {anyHaveTags && <TableHeader>Tags</TableHeader>}
             <TableHeader>Last Run</TableHeader>
             <TableHeader>Forked</TableHeader>
             <TableHeader>Sub Apps</TableHeader>
@@ -290,6 +324,8 @@ export const AppListTable = (props: { apps: ApplicationSummary[]; projectId: str
                 navigate={navigate}
                 spawningParentMap={spawningParentMap}
                 displayPartitionKey={anyHavePartitionKey}
+                displayTags={anyHaveTags}
+                addTagFilter={props.addTagFilter}
               />
             );
           })}
@@ -306,20 +342,31 @@ const DEFAULT_LIMIT = 100;
  */
 export const AppList = () => {
   const { projectId, partitionKey } = useParams();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const currentOffset = searchParams.get('offset') ? parseInt(searchParams.get('offset')!) : 0;
+  const tagFilters = searchParams.getAll('tag');
   const pageSize = DEFAULT_LIMIT;
   const { data, error } = useQuery(
-    ['apps', projectId, partitionKey, pageSize, currentOffset],
+    ['apps', projectId, partitionKey, pageSize, currentOffset, tagFilters],
     () =>
       DefaultService.getAppsApiV0ProjectIdPartitionKeyAppsGet(
         projectId as string,
         partitionKey ? partitionKey : '__none__',
         pageSize,
-        currentOffset
+        currentOffset,
+        tagFilters
       ),
     { enabled: projectId !== undefined }
   );
+
+  // Changing the filters goes back to the first page
+  const setTagFilters = (tags: string[]) => {
+    setSearchParams(tags.map((tag): [string, string] => ['tag', tag]));
+  };
+  // A tag is filtered on with one value at a time, so a new value replaces the old one
+  const addTagFilter = (tag: string) => {
+    setTagFilters([...tagFilters.filter((t) => tagName(t) !== tagName(tag)), tag]);
+  };
 
   const [queriedData, setQueriedData] = useState(data);
 
@@ -333,12 +380,44 @@ export const AppList = () => {
     return <Navigate to={'/projects'} />;
   }
 
-  if (error) return <div>Error loading apps</div>;
-  const shouldDisplayPagination = queriedData ? queriedData.total > pageSize : false;
+  // The server rejects a malformed tag filter, or any tag filter if its backend has no tags. Keep the
+  // filter bar on screen then, with the server's reason, so the filter can be removed.
+  const errorDetail =
+    error instanceof ApiError && typeof error.body?.detail === 'string' ? error.body.detail : null;
+  if (error && tagFilters.length === 0) return <div>Error loading apps</div>;
+  const shouldDisplayPagination = !error && queriedData ? queriedData.total > pageSize : false;
   return (
-    <div className="h-full flex flex-col gap-1 justify-between">
-      {queriedData !== undefined ? (
-        <AppListTable apps={queriedData.applications} projectId={projectId} />
+    <div className="h-full flex flex-col gap-1">
+      {tagFilters.length > 0 && (
+        <div className="flex flex-row flex-wrap items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
+          <span>Tags:</span>
+          {tagFilters.map((tag) => (
+            <span key={tag} title="Remove this filter">
+              <Chip
+                label={tag}
+                chipType="tag"
+                onClick={() => setTagFilters(tagFilters.filter((t) => t !== tag))}
+              />
+            </span>
+          ))}
+          <button
+            className="hover:text-gray-700 hover:underline dark:hover:text-gray-200"
+            onClick={() => setTagFilters([])}
+          >
+            Clear
+          </button>
+        </div>
+      )}
+      {error ? (
+        <div className="text-sm text-red-600 dark:text-red-400">
+          Error loading apps{errorDetail ? `: ${errorDetail}` : ''}
+        </div>
+      ) : queriedData !== undefined ? (
+        <AppListTable
+          apps={queriedData.applications}
+          projectId={projectId}
+          addTagFilter={addTagFilter}
+        />
       ) : (
         <Loading />
       )}
@@ -348,7 +427,9 @@ export const AppList = () => {
             currentPage={currentOffset / pageSize + 1}
             getPageURL={(page) => {
               // TODO -- make this more robust to URL changes
-              return `/project/${projectId}/${partitionKey || '__none__'}?offset=${(page - 1) * pageSize}`;
+              const params = new URLSearchParams(tagFilters.map((tag) => ['tag', tag]));
+              params.set('offset', `${(page - 1) * pageSize}`);
+              return `/project/${projectId}/${partitionKey || '__none__'}?${params.toString()}`;
             }}
             totalPages={queriedData ? Math.ceil(queriedData?.total / pageSize) : undefined}
             // TODO -- add query result back

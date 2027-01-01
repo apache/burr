@@ -308,6 +308,10 @@ it as you see fit).
 
 With this you can log to any OpenTelemetry provider.
 
+An application's :ref:`tags <tracking-tags>` are set as ``burr.app.tag.<name>`` attributes: on the
+span for each application call (``run``, ``step``, ...) with the bridge, and on each step's span
+with ``use_otel_tracing``. Only the tags set when the application is built reach the spans.
+
 
 Instrumenting libraries
 -----------------------

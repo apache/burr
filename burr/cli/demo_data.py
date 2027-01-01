@@ -147,6 +147,9 @@ def generate_counter_data(
             ApplicationBuilder()
             .with_graph(graph)
             .with_identifiers(app_id=app_id, partition_key=f"user_{i}")
+            # Tags show up in the UI's app list, where you can filter by them, for example
+            # ``size:large``, ``count_to:1*`` (1, 10 and 100) or ``size:*``.
+            .with_tags({"size": "small" if count <= 10 else "large", "count_to": str(count)})
             .with_state(count_to=count, counter=0)
             .with_tracker(tracker)
             .with_entrypoint("counter")

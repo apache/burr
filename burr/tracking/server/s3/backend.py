@@ -38,10 +38,15 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings
 from tortoise import functions, transactions
 from tortoise.contrib.fastapi import RegisterTortoise
-from tortoise.expressions import Q
+from tortoise.expressions import Q, Subquery
 
 from burr import system
-from burr.tracking.common.models import ApplicationModel
+from burr.tracking.common.models import (
+    ApplicationModel,
+    S3ApplicationMetadataModel,
+    TagAssertionModel,
+)
+from burr.tracking.common.tags import TagFilter, aggregate_tags
 from burr.tracking.server import schema
 from burr.tracking.server.backend import (
     BackendBase,
@@ -49,10 +54,12 @@ from burr.tracking.server.backend import (
     EventDrivenBackendMixin,
     IndexingBackendMixin,
     SnapshottingBackendMixin,
+    TagsBackendMixin,
 )
 from burr.tracking.server.s3 import settings, utils
 from burr.tracking.server.s3.models import (
     Application,
+    ApplicationTag,
     IndexingJob,
     IndexingJobStatus,
     IndexStatus,
@@ -63,7 +70,7 @@ from burr.tracking.server.schema import ApplicationLogs, Step
 
 logger = logging.getLogger(__name__)
 
-FileType = Literal["log", "metadata", "graph"]
+FileType = Literal["log", "metadata", "graph", "other"]
 
 ContentsModel = TypeVar("ContentsModel", bound=pydantic.BaseModel)
 
@@ -101,6 +108,56 @@ async def _query_s3_file(
         return tmp.read()
 
 
+def _classify(filename: str) -> FileType:
+    """Gives the role of a file the S3 tracker wrote (see ``S3TrackingClient``): ``graph.json``,
+    ``metadata.json`` and ``{uuid}__log.jsonl``. Anything else is ``"other"``, which the indexer
+    skips (raising instead would stop every scan at that file)."""
+    if filename.endswith("graph.json"):
+        return "graph"
+    if filename.endswith("metadata.json"):
+        return "metadata"
+    if filename.endswith("log.jsonl"):
+        return "log"
+    return "other"
+
+
+_MAX_CODE_POINT = 0x10FFFF
+
+
+def _prefix_upper_bound(prefix: str) -> Optional[str]:
+    """The smallest string after every string that starts with ``prefix``: the prefix with its last
+    character incremented, after dropping trailing characters that can't be. ``None`` if there is
+    no such string (an empty prefix, or one of only the highest code point)."""
+    stripped = prefix.rstrip(chr(_MAX_CODE_POINT))
+    if not stripped:
+        return None
+    return stripped[:-1] + chr(ord(stripped[-1]) + 1)
+
+
+def _tag_filter_query(tag_filter: TagFilter):
+    """The tag rows that match a filter. A prefix is a range on ``value`` rather than ``LIKE``,
+    which SQLite matches case-insensitively and which treats ``%`` and ``_`` as wildcards. The
+    range is case-sensitive, like the local backend, and can use the ``(name, value)`` index."""
+    query = ApplicationTag.filter(name=tag_filter.name)
+    if tag_filter.value is None:
+        return query
+    if tag_filter.prefix:
+        query = query.filter(value__gte=tag_filter.value)
+        upper = _prefix_upper_bound(tag_filter.value)
+        return query if upper is None else query.filter(value__lt=upper)
+    return query.filter(value=tag_filter.value)
+
+
+def _read_tags(body: bytes, path: str) -> List[TagAssertionModel]:
+    """Reads the tags in a metadata file's body. Files from trackers that predate tags have none.
+    A body that can't be read only loses its tags: the file is still indexed."""
+    try:
+        return S3ApplicationMetadataModel.model_validate_json(body).tags
+    except pydantic.ValidationError as e:
+        logger.warning(f"Could not read the tags in {path}, so indexing it without them: {e}")
+        return []
+
+
 @dataclasses.dataclass
 class DataFile:
     """Generic data file object meant to represent a file in the s3 bucket. This has a few possible roles (log, metadata, and graph file)"""
@@ -134,13 +191,7 @@ class DataFile:
         application_id = parts[8]
         partition_key = parts[7]
         filename = parts[9]
-        file_type = (
-            "graph"
-            if filename.endswith("graph.json")
-            else "metadata"
-            if filename.endswith("_metadata.json")
-            else "log"
-        )
+        file_type = _classify(filename)
 
         # # Validate the date parts
         # if not (yyyy.isdigit() and mm.isdigit() and dd.isdigit() and hh.isdigit()):
@@ -238,6 +289,7 @@ class SQLiteS3Backend(
     IndexingBackendMixin,
     SnapshottingBackendMixin,
     EventDrivenBackendMixin,
+    TagsBackendMixin,
 ):
     def __init__(
         self,
@@ -388,11 +440,13 @@ class SQLiteS3Backend(
 
         async def _query_metadata_file(metadata_file: DataFile) -> dict:
             async with self._session.create_client("s3") as client:
-                response = await client.head_object(
+                # The pointers are in the object's metadata, and the tags in its body
+                response = await client.get_object(
                     Bucket=self._bucket,
                     Key=metadata_file.path,
                 )
-                # metadata = await response['Body'].read()
+                async with response["Body"] as stream:
+                    body = await stream.read()
                 parent_pointer_raw = response["Metadata"].get("parent_pointer")
                 spawning_parent_pointer_raw = response["Metadata"].get("spawning_parent_pointer")
                 return dict(
@@ -403,6 +457,7 @@ class SQLiteS3Backend(
                     spawning_parent_pointer=json.loads(spawning_parent_pointer_raw)
                     if spawning_parent_pointer_raw != "None"
                     else None,
+                    tags=_read_tags(body, metadata_file.path),
                 )
 
         out = await utils.gather_with_concurrency(
@@ -526,12 +581,16 @@ class SQLiteS3Backend(
         metadata_objects = await self._gather_metadata_files(metadata_data)
         key_to_application_map = {(app.name, app.partition_key): app for app in all_applications}
         # For every metadata file we want to add the metadata file
+        tags_to_save = []
         for metadata, datafile in zip(metadata_objects, metadata_data):
             key = (datafile.application_id, datafile.partition_key)
             app = key_to_application_map[key]
             app.metadata_file_pointer = datafile.path
-
-            # TODO -- download the metadata file and update the application
+            # Tags are the union over every build, so each file only adds rows
+            tags_to_save.extend(
+                ApplicationTag(application=app, name=tag.name, value=tag.value, source=tag.source)
+                for tag in metadata["tags"]
+            )
 
         # for every graph file, we want to add the pointer
         for graph_file in graph_data:
@@ -543,6 +602,8 @@ class SQLiteS3Backend(
             # TODO -- look at bulk saving, instead of transactions
             for app in all_applications:
                 await app.save()
+            # A tag an app already has (from another build, or indexing a file again) is skipped
+            await ApplicationTag.bulk_create(tags_to_save, ignore_conflicts=True)
         return all_applications
 
     async def update_log_files(
@@ -639,7 +700,11 @@ class SQLiteS3Backend(
     async def lifespan(self, app: FastAPI):
         if not os.path.exists(dirname := os.path.dirname(settings.DB_PATH)):
             os.mkdir(dirname)
-        async with RegisterTortoise(app, config=settings.TORTOISE_ORM, add_exception_handlers=True):
+        # Creates only the tables that are missing, so a database from an older version (for
+        # example, a downloaded snapshot) gets new tables, such as the one for tags
+        async with RegisterTortoise(
+            app, config=settings.TORTOISE_ORM, add_exception_handlers=True, generate_schemas=True
+        ):
             yield
 
     async def list_projects(self, request: fastapi.Request) -> Sequence[schema.Project]:
@@ -671,13 +736,41 @@ class SQLiteS3Backend(
         limit: int = 100,
         offset: int = 0,
     ) -> Tuple[Sequence[schema.ApplicationSummary], int]:
+        return await self._list_apps(project_id, partition_key, (), limit, offset)
+
+    async def list_apps_by_tags(
+        self,
+        request: fastapi.Request,
+        project_id: str,
+        partition_key: Optional[str],
+        tag_filters: Sequence[TagFilter],
+        limit: int = 100,
+        offset: int = 0,
+    ) -> Tuple[Sequence[schema.ApplicationSummary], int]:
+        return await self._list_apps(project_id, partition_key, tag_filters, limit, offset)
+
+    async def _list_apps(
+        self,
+        project_id: str,
+        partition_key: Optional[str],
+        tag_filters: Sequence[TagFilter],
+        limit: int,
+        offset: int,
+    ) -> Tuple[Sequence[schema.ApplicationSummary], int]:
         # TODO -- distinctify between project name and project ID
         # Currently they're the same in the UI but we'll want to have them decoupled
-        app_query = (
-            Application.filter(project__name=project_id).order_by("-updated_at")
-            if partition_key is None
-            else Application.filter(project__name=project_id, partition_key=partition_key)
-        )
+        app_query = Application.filter(project__name=project_id)
+        if partition_key is not None:
+            app_query = app_query.filter(partition_key=partition_key)
+        # One subquery per filter, so an app matches each filter through any of its values
+        for tag_filter in tag_filters:
+            app_query = app_query.filter(
+                id__in=Subquery(
+                    _tag_filter_query(tag_filter).values("application_id"),
+                )
+            )
+        # Newest first, with the id breaking ties so pages don't overlap or skip apps
+        app_query = app_query.order_by("-updated_at", "-id")
 
         applications = (
             await app_query.annotate(
@@ -689,7 +782,7 @@ class SQLiteS3Backend(
             )
             .offset(offset)
             .limit(limit)
-            .prefetch_related("log_files", "project")
+            .prefetch_related("log_files", "project", "tags")
         )
         out = []
         for application in applications:
@@ -707,7 +800,10 @@ class SQLiteS3Backend(
                     num_steps=application.logfile_count
                     if application.logfile_count is not None
                     else 0,
-                    tags={},
+                    tags=aggregate_tags(
+                        ((tag.name, tag.value) for tag in application.tags),
+                        app_id=application.name,
+                    ),
                 )
             )
         total_app_count = await app_query.count()

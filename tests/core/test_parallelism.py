@@ -1227,3 +1227,184 @@ def test_map_actions_and_states_uses_same_persister_as_loader():
     assert task.state_initializer is not None
     assert task.tracker is not None
     assert task.state_persister is task.state_initializer  # This ensures they're the same
+
+
+class TagRecordingTracker(DummyTracker):
+    """Records the tags each application is created with, across copies made for sub-apps."""
+
+    def __init__(self, records: Optional[Dict[str, dict]] = None, parent=None):
+        super().__init__(parent=parent)
+        self.records = records if records is not None else {}
+
+    def copy(self):
+        return TagRecordingTracker(records=self.records, parent=self)
+
+    def post_application_create(self, *, app_id: str, **future_kwargs: Any):
+        self.records[app_id] = future_kwargs.get("tags")
+
+
+@action(reads=["number"], writes=["number"])
+def _add_one(state: State) -> State:
+    return state.update(number=state["number"] + 1)
+
+
+def _tagged_map_states(tags_behavior=None, is_async=False):
+    class _MapNumbers(MapStates):
+        def action(self, state: State, inputs: Dict[str, Any]):
+            return _add_one
+
+        def states(self, state: State, context: ApplicationContext, inputs: Dict[str, Any]):
+            for number in [1, 2]:
+                yield state.update(number=number)
+
+        def reduce(self, state: State, states):
+            return state.update(numbers=sorted(s["number"] for s in states))
+
+        @property
+        def reads(self) -> list[str]:
+            return []
+
+        @property
+        def writes(self) -> list[str]:
+            return ["numbers"]
+
+        if tags_behavior is not None:
+
+            def sub_application_tags(self, **kwargs):
+                return tags_behavior()
+
+    return _MapNumbers()
+
+
+def _run_tagged(map_action, tags=None) -> Dict[str, Optional[dict]]:
+    tracker = TagRecordingTracker()
+    builder = (
+        ApplicationBuilder()
+        .with_actions(map_numbers=map_action)
+        .with_entrypoint("map_numbers")
+        .with_transitions()
+        .with_identifiers(app_id="parent")
+        .with_tracker(tracker)
+    )
+    if tags is not None:
+        builder = builder.with_tags(tags)
+    builder.build().run(halt_after=["map_numbers"])
+    return tracker.records
+
+
+def _children(records: Dict[str, Optional[dict]]) -> list:
+    return [tags for app_id, tags in records.items() if app_id != "parent"]
+
+
+def test_sub_applications_inherit_tags_by_default():
+    records = _run_tagged(_tagged_map_states(), tags={"env": "prod"})
+    assert records["parent"] == {"env": "prod"}
+    assert _children(records) == [{"env": "prod"}, {"env": "prod"}]
+
+
+def test_sub_applications_of_an_untagged_app_have_no_tags():
+    records = _run_tagged(_tagged_map_states())
+    assert _children(records) == [None, None]
+
+
+def test_sub_applications_can_opt_out_of_inheriting_tags():
+    records = _run_tagged(_tagged_map_states(lambda: None), tags={"env": "prod"})
+    assert _children(records) == [None, None]
+
+
+def test_sub_applications_can_be_given_their_own_tags():
+    records = _run_tagged(_tagged_map_states(lambda: {"role": "child"}), tags={"env": "prod"})
+    assert _children(records) == [{"role": "child"}, {"role": "child"}]
+
+
+async def test_async_sub_applications_inherit_tags():
+    class _AsyncMapNumbers(type(_tagged_map_states())):
+        def is_async(self) -> bool:
+            return True
+
+        async def reduce(self, state: State, states):
+            return state.update(numbers=sorted([s["number"] async for s in states]))
+
+    tracker = TagRecordingTracker()
+    app = (
+        ApplicationBuilder()
+        .with_actions(map_numbers=_AsyncMapNumbers())
+        .with_entrypoint("map_numbers")
+        .with_transitions()
+        .with_identifiers(app_id="parent")
+        .with_tags({"env": "prod"})
+        .with_tracker(tracker)
+        .build()
+    )
+    await app.arun(halt_after=["map_numbers"])
+    assert _children(tracker.records) == [{"env": "prod"}, {"env": "prod"}]
+
+
+def test_a_hand_built_sub_graph_task_has_no_tags_unless_given_them():
+    tracker = TagRecordingTracker()
+    context = ApplicationContext(
+        app_id="parent",
+        partition_key=None,
+        sequence_id=0,
+        tracker=tracker,
+        state_persister=None,
+        state_initializer=None,
+        parallel_executor_factory=lambda: concurrent.futures.ThreadPoolExecutor(),
+        action_name="a",
+        tags={"env": "prod"},
+    )
+    graph = RunnableGraph.create(_add_one)
+    SubGraphTask(
+        graph=graph, inputs={}, state=State({"number": 1}), application_id="plain", tracker=tracker
+    ).run(context)
+    SubGraphTask(
+        graph=graph,
+        inputs={},
+        state=State({"number": 1}),
+        application_id="tagged",
+        tracker=tracker,
+        tags=context.tags,
+    ).run(context)
+    assert tracker.records == {"plain": None, "tagged": {"env": "prod"}}
+
+
+def test_application_context_has_the_apps_tags():
+    seen = []
+
+    @action(reads=[], writes=[])
+    def look(state: State, __context: ApplicationContext) -> State:
+        seen.append(dict(__context.tags))
+        __context.tags["changed"] = "yes"  # must not change the app's tags
+        return state
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(look=look)
+        .with_entrypoint("look")
+        .with_transitions(("look", "look"))
+        .with_tags({"env": "prod"})
+        .build()
+    )
+    app.step()
+    app.step()
+    assert seen[1] == {"env": "prod"}
+    assert app.tags == {"env": "prod"}
+
+
+def test_application_context_defaults_to_no_tags():
+    context = ApplicationContext(
+        app_id="a",
+        partition_key=None,
+        sequence_id=0,
+        tracker=None,
+        state_persister=None,
+        state_initializer=None,
+        parallel_executor_factory=lambda: concurrent.futures.ThreadPoolExecutor(),
+        action_name="a",
+    )
+    assert context.tags == {}
+
+
+def test_sub_application_tags_do_not_change_the_actions_own_tags():
+    # A parallel action is an Action, whose tags property groups actions in the graph
+    assert _tagged_map_states().tags == []

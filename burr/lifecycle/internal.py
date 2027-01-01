@@ -20,7 +20,7 @@ hamilton implementation, but significantly simplified."""
 import asyncio
 import collections
 import inspect
-from typing import TYPE_CHECKING, Callable, Dict, List, Set, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, List, Set, Tuple
 
 if TYPE_CHECKING:
     # type-checking-only for a circular import
@@ -171,39 +171,60 @@ class LifecycleAdapterSet:
             return hook_name in self.sync_hooks
         return hook_name in self.async_hooks
 
-    def call_all_lifecycle_hooks_sync(self, hook_name: str, **kwargs):
+    @staticmethod
+    def _kwargs_for_hook(kwargs: Dict[str, Any], copy_per_hook: Collection[str]) -> Dict[str, Any]:
+        if not copy_per_hook:
+            return kwargs
+        return {
+            key: dict(value) if key in copy_per_hook and value is not None else value
+            for key, value in kwargs.items()
+        }
+
+    def call_all_lifecycle_hooks_sync(
+        self, hook_name: str, *, copy_per_hook: Collection[str] = (), **kwargs
+    ):
         """Calls all the lifecycle hooks in this group, by hook name (stage)
 
         :param hook_name: Name of the hooks to call
+        :param copy_per_hook: Names of dictionary arguments that each hook gets its own shallow copy
+            of, so one hook changing them doesn't affect the others
         :param kwargs: Keyword arguments to pass into the hook
         """
         if not self._does_hook(hook_name, False):
             return
         for adapter in self.sync_hooks[hook_name]:
-            getattr(adapter, hook_name)(**kwargs)
+            getattr(adapter, hook_name)(**self._kwargs_for_hook(kwargs, copy_per_hook))
 
-    async def call_all_lifecycle_hooks_async(self, hook_name: str, **kwargs):
+    async def call_all_lifecycle_hooks_async(
+        self, hook_name: str, *, copy_per_hook: Collection[str] = (), **kwargs
+    ):
         """Calls all the lifecycle hooks in this group, by hook name (stage).
 
         :param hook_name: Name of the hook
+        :param copy_per_hook: See :py:meth:`call_all_lifecycle_hooks_sync`
         :param kwargs: Keyword arguments to pass into the hook
         """
         if not self._does_hook(hook_name, True):
             return
         futures = []
         for adapter in self.async_hooks[hook_name]:
-            futures.append(getattr(adapter, hook_name)(**kwargs))
+            futures.append(
+                getattr(adapter, hook_name)(**self._kwargs_for_hook(kwargs, copy_per_hook))
+            )
         if len(futures) == 0:
             return  # No async hooks to call
         await asyncio.gather(*futures)
 
-    async def call_all_lifecycle_hooks_sync_and_async(self, hook_name: str, **kwargs):
+    async def call_all_lifecycle_hooks_sync_and_async(
+        self, hook_name: str, *, copy_per_hook: Collection[str] = (), **kwargs
+    ):
         """Calls all the lifecycle hooks in this group, by hook name (stage).
 
         :param hook_name: Name of the hook
+        :param copy_per_hook: See :py:meth:`call_all_lifecycle_hooks_sync`
         """
-        self.call_all_lifecycle_hooks_sync(hook_name, **kwargs)
-        await self.call_all_lifecycle_hooks_async(hook_name, **kwargs)
+        self.call_all_lifecycle_hooks_sync(hook_name, copy_per_hook=copy_per_hook, **kwargs)
+        await self.call_all_lifecycle_hooks_async(hook_name, copy_per_hook=copy_per_hook, **kwargs)
 
     @property
     def adapters(self) -> List["LifecycleAdapter"]:
