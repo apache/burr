@@ -59,7 +59,18 @@ class RedisBasePersister(persistence.BaseStatePersister):
     so this is an attempt to fix that in a backwards compatible way.
 
     Requires Redis >= 6.2: save() keeps the latest-checkpoint pointer monotonic
-    with ``ZADD GT``, which older servers reject with a syntax error.
+    with ``ZADD GT``, which older servers reject with a syntax error. save()
+    probes for GT support before writing anything, so on an older server it
+    fails cleanly instead of storing a checkpoint hash the pointer never
+    reaches.
+
+    Because the pointer only moves forward, evicting or expiring checkpoint
+    hashes while leaving the sorted set behind is not self-healing: load()
+    finds no checkpoint, and re-saving lower sequence ids stores the hashes
+    but does not move the pointer back, so the next resume still finds
+    nothing. Expire/evict the sorted set together with the hashes, or remove
+    the app's member from the sorted set (``ZREM <partition key> <app id>``)
+    to restart it from scratch.
     """
 
     PARTITION_KEY_DEFAULT = ""
@@ -103,6 +114,13 @@ class RedisBasePersister(persistence.BaseStatePersister):
         self.connection = connection
         self.serde_kwargs = serde_kwargs or {}
         self.namespace = namespace if namespace else ""
+        self._init_zadd_gt_probe_cache()
+
+    def _init_zadd_gt_probe_cache(self):
+        # Partition keys whose ZADD GT probe already succeeded on the current
+        # connection object; see _check_zadd_gt_supported().
+        self._zadd_gt_probed_connection = None
+        self._zadd_gt_probed_keys = set()
 
     def __enter__(self):
         return self
@@ -165,6 +183,33 @@ class RedisBasePersister(persistence.BaseStatePersister):
             f"{partition_key}:{app_id}:{sequence_id}", self.namespace
         )
 
+    def _check_zadd_gt_supported(self, namespaced_partition_key: str, app_id: str):
+        """Fail before any write if the server doesn't support ``ZADD GT``.
+
+        Redis < 6.2 only rejects GT while EXEC is running, after the HSET in
+        the same transaction has already landed: the first save() raises a
+        syntax error, load() returns None, and saving that step again raises
+        "already exists". A ZADD that can't change anything (XX: never create
+        the member; -inf with GT: never raise an existing member's score),
+        sent before the transaction, surfaces the syntax error with nothing
+        stored instead.
+
+        A successful probe is cached per partition key on this connection
+        object, so repeat saves to the same partition skip the round trip.
+        Keying on the connection object means swapping in a different client
+        re-probes, and keying on the partition key means cluster saves to a
+        partition on another node (possibly still on an older version during
+        a rolling upgrade) probe that node too. Failures are not cached: an
+        upgraded server is picked up on the next save.
+        """
+        if getattr(self, "_zadd_gt_probed_connection", None) is not self.connection:
+            self._init_zadd_gt_probe_cache()
+            self._zadd_gt_probed_connection = self.connection
+        if namespaced_partition_key in self._zadd_gt_probed_keys:
+            return
+        self.connection.zadd(namespaced_partition_key, {app_id: float("-inf")}, xx=True, gt=True)
+        self._zadd_gt_probed_keys.add(namespaced_partition_key)
+
     def save(
         self,
         partition_key: Optional[str],
@@ -204,6 +249,7 @@ class RedisBasePersister(persistence.BaseStatePersister):
             # was lost" apart from a concurrent save of the same sequence_id.
             "write_token": uuid.uuid4().hex,
         }
+        self._check_zadd_gt_supported(namespaced_partition_key, app_id)
         if isinstance(self.connection, redis.cluster.RedisCluster):
             # A cluster pipeline can't watch(), and a transaction only takes keys of one
             # slot, so keep the plain check-then-write here. GT still keeps the pointer
@@ -267,6 +313,8 @@ class RedisBasePersister(persistence.BaseStatePersister):
             "password": self.connection.connection_pool.connection_kwargs["password"],
         }
         del state["connection"]
+        state.pop("_zadd_gt_probed_connection", None)
+        state.pop("_zadd_gt_probed_keys", None)
         return state
 
     def __setstate__(self, state: dict):
@@ -274,6 +322,7 @@ class RedisBasePersister(persistence.BaseStatePersister):
         # we assume normal redis client.
         self.connection = redis.Redis(**connection_params)
         self.__dict__.update(state)
+        self._init_zadd_gt_probe_cache()
 
 
 class AsyncRedisBasePersister(persistence.AsyncBaseStatePersister):
@@ -291,7 +340,18 @@ class AsyncRedisBasePersister(persistence.AsyncBaseStatePersister):
     It inherits from the AsyncBaseStatePersister class.
 
     Requires Redis >= 6.2: save() keeps the latest-checkpoint pointer monotonic
-    with ``ZADD GT``, which older servers reject with a syntax error.
+    with ``ZADD GT``, which older servers reject with a syntax error. save()
+    probes for GT support before writing anything, so on an older server it
+    fails cleanly instead of storing a checkpoint hash the pointer never
+    reaches.
+
+    Because the pointer only moves forward, evicting or expiring checkpoint
+    hashes while leaving the sorted set behind is not self-healing: load()
+    finds no checkpoint, and re-saving lower sequence ids stores the hashes
+    but does not move the pointer back, so the next resume still finds
+    nothing. Expire/evict the sorted set together with the hashes, or remove
+    the app's member from the sorted set (``ZREM <partition key> <app id>``)
+    to restart it from scratch.
     """
 
     PARTITION_KEY_DEFAULT = ""
@@ -335,6 +395,12 @@ class AsyncRedisBasePersister(persistence.AsyncBaseStatePersister):
         self.connection = connection
         self.serde_kwargs = serde_kwargs or {}
         self.namespace = namespace if namespace else ""
+        self._init_zadd_gt_probe_cache()
+
+    def _init_zadd_gt_probe_cache(self):
+        # See RedisBasePersister._init_zadd_gt_probe_cache().
+        self._zadd_gt_probed_connection = None
+        self._zadd_gt_probed_keys = set()
 
     async def __aenter__(self):
         return self
@@ -397,6 +463,18 @@ class AsyncRedisBasePersister(persistence.AsyncBaseStatePersister):
             f"{partition_key}:{app_id}:{sequence_id}", self.namespace
         )
 
+    async def _check_zadd_gt_supported(self, namespaced_partition_key: str, app_id: str):
+        """Async version of RedisBasePersister._check_zadd_gt_supported()."""
+        if getattr(self, "_zadd_gt_probed_connection", None) is not self.connection:
+            self._init_zadd_gt_probe_cache()
+            self._zadd_gt_probed_connection = self.connection
+        if namespaced_partition_key in self._zadd_gt_probed_keys:
+            return
+        await self.connection.zadd(
+            namespaced_partition_key, {app_id: float("-inf")}, xx=True, gt=True
+        )
+        self._zadd_gt_probed_keys.add(namespaced_partition_key)
+
     async def save(
         self,
         partition_key: Optional[str],
@@ -436,6 +514,7 @@ class AsyncRedisBasePersister(persistence.AsyncBaseStatePersister):
             # was lost" apart from a concurrent save of the same sequence_id.
             "write_token": uuid.uuid4().hex,
         }
+        await self._check_zadd_gt_supported(namespaced_partition_key, app_id)
         if isinstance(self.connection, aredis.cluster.RedisCluster):
             # Cluster path, see RedisBasePersister.save().
             if await self.connection.exists(key):

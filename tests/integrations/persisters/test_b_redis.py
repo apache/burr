@@ -496,3 +496,83 @@ async def test_async_save_retry_limit_reraises_watch_error(async_redis_persister
             "pk", "app_id", 1, "pos", state.State({"a": 1}), "completed"
         )
     assert len(attempts) == _SAVE_MAX_ATTEMPTS
+
+
+def _reject_zadd_gt(original_zadd):
+    """Simulate Redis < 6.2, which rejects ZADD GT with a syntax error."""
+
+    def zadd(name, mapping, **kwargs):
+        if kwargs.get("gt"):
+            raise redis.ResponseError("syntax error")
+        return original_zadd(name, mapping, **kwargs)
+
+    return zadd
+
+
+def test_save_without_zadd_gt_support_fails_before_writing(redis_persister, monkeypatch):
+    """On Redis < 6.2 the GT syntax error must surface before anything is
+    stored, not inside EXEC after the HSET has landed -- otherwise load()
+    returns None and re-saving the step raises "already exists"."""
+    monkeypatch.setattr(
+        redis_persister.connection, "zadd", _reject_zadd_gt(redis_persister.connection.zadd)
+    )
+    for _ in range(2):  # the retry fails the same clean way, never "already exists"
+        with pytest.raises(redis.ResponseError):
+            redis_persister.save("pk", "app_id", 1, "pos", state.State({"a": 1}), "completed")
+    assert not redis_persister.connection.exists("pk:app_id:1")
+    assert not redis_persister.connection.exists("pk")
+    assert redis_persister.load("pk", "app_id") is None
+
+
+def test_zadd_gt_probe_creates_no_member_and_runs_once_per_partition(redis_persister, monkeypatch):
+    """The probe (XX + -inf + GT) must not create the member or move an
+    existing pointer, and a successful probe is cached per partition key."""
+    probes = []
+    original_zadd = redis_persister.connection.zadd
+
+    def counting_zadd(name, mapping, **kwargs):
+        probes.append(name)
+        return original_zadd(name, mapping, **kwargs)
+
+    monkeypatch.setattr(redis_persister.connection, "zadd", counting_zadd)
+    redis_persister.save("pk", "app_id", 5, "pos", state.State({"a": 5}), "completed")
+    redis_persister.save("pk", "app_id", 6, "pos", state.State({"a": 6}), "completed")
+    assert probes == ["pk"]  # second save to the same partition skips the probe
+    assert redis_persister.connection.zscore("pk", "app_id") == 6
+    assert redis_persister.connection.zcard("pk") == 1
+
+    # A different partition (another cluster node, say) probes again, and the
+    # probe alone leaves no member behind for a fresh app.
+    redis_persister._check_zadd_gt_supported("other_pk", "other_app")
+    assert probes == ["pk", "other_pk"]
+    assert not redis_persister.connection.exists("other_pk")
+
+
+async def test_async_save_without_zadd_gt_support_fails_before_writing(
+    async_redis_persister, monkeypatch
+):
+    """Async version of test_save_without_zadd_gt_support_fails_before_writing."""
+    original_zadd = async_redis_persister.connection.zadd
+
+    async def zadd(name, mapping, **kwargs):
+        if kwargs.get("gt"):
+            raise redis.ResponseError("syntax error")
+        return await original_zadd(name, mapping, **kwargs)
+
+    monkeypatch.setattr(async_redis_persister.connection, "zadd", zadd)
+    for _ in range(2):
+        with pytest.raises(redis.ResponseError):
+            await async_redis_persister.save(
+                "pk", "app_id", 1, "pos", state.State({"a": 1}), "completed"
+            )
+    assert not await async_redis_persister.connection.exists("pk:app_id:1")
+    assert not await async_redis_persister.connection.exists("pk")
+    assert await async_redis_persister.load("pk", "app_id") is None
+
+
+async def test_async_zadd_gt_probe_creates_no_member(async_redis_persister):
+    await async_redis_persister._check_zadd_gt_supported("pk", "app_id")
+    assert not await async_redis_persister.connection.exists("pk")
+    await async_redis_persister.save("pk", "app_id", 1, "pos", state.State({"a": 1}), "completed")
+    assert await async_redis_persister.connection.zscore("pk", "app_id") == 1
+    assert await async_redis_persister.connection.zcard("pk") == 1
