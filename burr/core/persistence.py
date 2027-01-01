@@ -122,6 +122,22 @@ class BaseStateSaver(abc.ABC):
         """Check if the persister has been initialized appropriately."""
         raise NotImplementedError("Implement this method in your subclass if you need to.")
 
+    def delete(self, partition_key: Optional[str], app_id: str, **kwargs) -> None:
+        """Deletes all persisted state for the given app_id in this partition.
+
+        Removes every sequence_id stored for ``(partition_key, app_id)``. Deleting an
+        app or partition that does not exist should be a no-op (not an error) so retries
+        are safe.
+
+        This method is intentionally not abstract so existing custom persisters keep
+        working; subclasses that support deletion should override it.
+
+        :param partition_key: the partition key. Note this could be None, depending on
+            what the persister supports.
+        :param app_id: the identifier for the app instance to remove.
+        """
+        raise NotImplementedError("Implement this method in your subclass if you need to.")
+
     @abc.abstractmethod
     def save(
         self,
@@ -165,6 +181,22 @@ class AsyncBaseStateSaver(abc.ABC):
 
     async def is_initialized(self) -> bool:
         """Check if the persister has been initialized appropriately."""
+        raise NotImplementedError("Implement this method in your subclass if you need to.")
+
+    async def delete(self, partition_key: Optional[str], app_id: str, **kwargs) -> None:
+        """Asynchronously deletes all persisted state for the given app_id in this partition.
+
+        Removes every sequence_id stored for ``(partition_key, app_id)``. Deleting an
+        app or partition that does not exist should be a no-op (not an error) so retries
+        are safe.
+
+        This method is intentionally not abstract so existing custom persisters keep
+        working; subclasses that support deletion should override it.
+
+        :param partition_key: the partition key. Note this could be None, depending on
+            what the persister supports.
+        :param app_id: the identifier for the app instance to remove.
+        """
         raise NotImplementedError("Implement this method in your subclass if you need to.")
 
     @abc.abstractmethod
@@ -284,6 +316,9 @@ class DevNullPersister(BaseStatePersister):
     ):
         return
 
+    def delete(self, partition_key: Optional[str], app_id: str, **kwargs) -> None:
+        return
+
 
 class AsyncDevNullPersister(AsyncBaseStatePersister):
     """Does nothing asynchronously, do not use this. This is for testing only."""
@@ -306,6 +341,9 @@ class AsyncDevNullPersister(AsyncBaseStatePersister):
         status: Literal["completed", "failed"],
         **kwargs,
     ):
+        return
+
+    async def delete(self, partition_key: Optional[str], app_id: str, **kwargs) -> None:
         return
 
 
@@ -595,6 +633,34 @@ class SQLitePersister(BaseStatePersister, BaseCopyable):
             raise
         self.connection.commit()
 
+    def delete(self, partition_key: Optional[str], app_id: str, **kwargs) -> None:
+        """Deletes all persisted rows for ``(partition_key, app_id)``.
+
+        Uses the leading columns of the composite primary key
+        ``(partition_key, app_id, sequence_id, position)`` and is a no-op when
+        no matching rows exist.
+
+        :param partition_key: The partition key; ``None`` maps to ``PARTITION_KEY_DEFAULT``.
+        :param app_id: The identifier for the app instance to remove.
+        """
+        partition_key = (
+            partition_key if partition_key is not None else SQLitePersister.PARTITION_KEY_DEFAULT
+        )
+        logger.debug("deleting %s, %s", partition_key, app_id)
+        cursor = self.connection.cursor()
+        try:
+            cursor.execute(
+                f"DELETE FROM {self.table_name} WHERE partition_key = ? AND app_id = ?",
+                (partition_key, app_id),
+            )
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e):
+                raise RuntimeError(
+                    _UNINITIALIZED_PERSISTER_ERROR.format(table_name=self.table_name)
+                ) from e
+            raise
+        self.connection.commit()
+
     def cleanup(self):
         """Closes the connection to the database."""
         self.connection.close()
@@ -670,6 +736,17 @@ class InMemoryPersister(BaseStatePersister):
         # Store the state
         self._storage[partition_key][app_id].append(persisted_state)
 
+    def delete(self, partition_key: Optional[str], app_id: str, **kwargs) -> None:
+        """Deletes all persisted state for ``(partition_key, app_id)``.
+
+        Avoids creating empty defaultdict entries when the partition does not exist
+        and removes empty partition dictionaries after deleting the last app.
+        """
+        if partition_key in self._storage:
+            self._storage[partition_key].pop(app_id, None)
+            if not self._storage[partition_key]:
+                del self._storage[partition_key]
+
 
 class AsyncInMemoryPersister(AsyncBaseStatePersister):
     """Sync in-memory persister for testing purposes. This is not recommended for production use."""
@@ -722,6 +799,17 @@ class AsyncInMemoryPersister(AsyncBaseStatePersister):
 
         # Store the state
         self._storage[partition_key][app_id].append(persisted_state)
+
+    async def delete(self, partition_key: Optional[str], app_id: str, **kwargs) -> None:
+        """Asynchronously deletes all persisted state for ``(partition_key, app_id)``.
+
+        Avoids creating empty defaultdict entries when the partition does not exist
+        and removes empty partition dictionaries after deleting the last app.
+        """
+        if partition_key in self._storage:
+            self._storage[partition_key].pop(app_id, None)
+            if not self._storage[partition_key]:
+                del self._storage[partition_key]
 
 
 SQLLitePersister = SQLitePersister

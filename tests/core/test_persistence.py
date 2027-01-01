@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from burr.core import State
+from burr.core import State, persistence as persistence_mod
 from burr.core.persistence import InMemoryPersister, SQLLitePersister
 
 
@@ -644,3 +644,114 @@ async def test_async_save_and_load_from_sqlite_persister_end_to_end(tmp_path):
         raise e
     finally:
         await sqlite_persister_2.close()
+
+
+def test_base_state_saver_delete_raises_not_implemented():
+    class MinimalSaver(persistence_mod.BaseStateSaver):
+        def save(self, partition_key, app_id, sequence_id, position, state, status, **kwargs):
+            return
+
+    saver = MinimalSaver()
+    with pytest.raises(NotImplementedError):
+        saver.delete("pk", "app_1")
+
+
+@pytest.mark.asyncio
+async def test_async_base_state_saver_delete_raises_not_implemented():
+    class MinimalAsyncSaver(persistence_mod.AsyncBaseStateSaver):
+        async def save(self, partition_key, app_id, sequence_id, position, state, status, **kwargs):
+            return
+
+    saver = MinimalAsyncSaver()
+    with pytest.raises(NotImplementedError):
+        await saver.delete("pk", "app_1")
+
+
+def test_dev_null_persister_delete_is_noop():
+    persister = persistence_mod.DevNullPersister()
+    assert persister.delete("pk", "missing") is None
+
+
+@pytest.mark.asyncio
+async def test_async_dev_null_persister_delete_is_noop():
+    persister = persistence_mod.AsyncDevNullPersister()
+    assert await persister.delete("pk", "missing") is None
+
+
+def test_in_memory_persister_delete_removes_all_sequences_and_prunes_empty_partition():
+    persister = persistence_mod.InMemoryPersister()
+    persister.save("pk1", "app1", 1, "pos1", State({"v": 1}), "completed")
+    persister.save("pk1", "app1", 2, "pos2", State({"v": 2}), "completed")
+    persister.save("pk1", "app2", 1, "pos1", State({"v": 10}), "completed")
+    persister.save("pk2", "app1", 1, "pos1", State({"v": 20}), "completed")
+
+    # Deleting missing partition/app is a safe no-op without creating empty entries
+    persister.delete("missing_pk", "app1")
+    assert "missing_pk" not in persister._storage
+    persister.delete("pk1", "missing_app")
+
+    persister.delete("pk1", "app1")
+    assert persister.load("pk1", "app1") is None
+    assert persister.load("pk1", "app1", sequence_id=1) is None
+    assert persister.list_app_ids("pk1") == ["app2"]
+    assert persister.load("pk1", "app2")["state"]["v"] == 10
+    assert persister.load("pk2", "app1")["state"]["v"] == 20
+
+    # Deleting last app in partition removes the empty partition dict
+    persister.delete("pk1", "app2")
+    assert "pk1" not in persister._storage
+
+
+@pytest.mark.asyncio
+async def test_async_in_memory_persister_delete_removes_all_sequences_and_prunes_empty_partition():
+    persister = persistence_mod.AsyncInMemoryPersister()
+    await persister.save("pk1", "app1", 1, "pos1", State({"v": 1}), "completed")
+    await persister.save("pk1", "app1", 2, "pos2", State({"v": 2}), "completed")
+    await persister.save("pk1", "app2", 1, "pos1", State({"v": 10}), "completed")
+
+    await persister.delete("missing_pk", "app1")
+    assert "missing_pk" not in persister._storage
+
+    await persister.delete("pk1", "app1")
+    assert await persister.load("pk1", "app1") is None
+    assert await persister.list_app_ids("pk1") == ["app2"]
+
+    await persister.delete("pk1", "app2")
+    assert "pk1" not in persister._storage
+
+
+def test_sqlite_persister_delete(tmp_path):
+    db_path = str(tmp_path / "test_delete.db")
+    with persistence_mod.SQLitePersister(db_path=db_path, table_name="test_table") as persister:
+        persister.initialize()
+        persister.save("pk1", "app1", 1, "pos1", State({"v": 1}), "completed")
+        persister.save("pk1", "app1", 2, "pos2", State({"v": 2}), "completed")
+        persister.save("pk1", "app2", 1, "pos1", State({"v": 10}), "completed")
+        persister.save("pk2", "app1", 1, "pos1", State({"v": 20}), "completed")
+        persister.save(None, "app_default", 1, "pos1", State({"v": 30}), "completed")
+
+        # Idempotent delete of non-existent app
+        assert persister.delete("pk1", "missing_app") is None
+
+        # Delete removes all sequence_ids for (pk1, app1) only
+        assert persister.delete("pk1", "app1") is None
+        assert persister.load("pk1", "app1") is None
+        assert persister.load("pk1", "app1", sequence_id=1) is None
+        assert persister.list_app_ids("pk1") == ["app2"]
+        assert persister.load("pk1", "app2")["state"]["v"] == 10
+        assert persister.load("pk2", "app1")["state"]["v"] == 20
+
+        # Repeating delete is a safe no-op
+        persister.delete("pk1", "app1")
+
+        # None partition_key maps to PARTITION_KEY_DEFAULT
+        persister.delete(None, "app_default")
+        assert persister.load(None, "app_default") is None
+        assert persister.list_app_ids(None) == []
+
+
+def test_sqlite_persister_delete_uninitialized_raises(tmp_path):
+    db_path = str(tmp_path / "uninit_delete.db")
+    with persistence_mod.SQLitePersister(db_path=db_path, table_name="missing_table") as persister:
+        with pytest.raises(RuntimeError, match="Uninitialized persister"):
+            persister.delete("pk1", "app1")
