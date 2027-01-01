@@ -36,9 +36,6 @@ This can enable the following use-cases (among many others):
 
 And so on. These can be arbitrarily complex and nested, allowing agents consisting of agents consisting of agents...
 
-.. image:: ../_static/meme.png
-    :align: center
-
 You can find an example `here <https://github.com/apache/burr/tree/main/examples/recursive>`_.
 
 --------
