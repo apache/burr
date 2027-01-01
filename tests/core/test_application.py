@@ -3517,7 +3517,9 @@ async def test_astream_result_non_streaming_exception_skips_post_end_stream():
     keep per-stream state (such as the local tracking client) raise from ``post_end_stream``
     when ``pre_start_stream`` never ran, which masks the exception raised by the action.
     """
+    action_tracker = CallCaptureTracker()
     stream_event_tracker = StreamEventCaptureTracker()
+    async_stream_event_tracker = StreamEventCaptureTrackerAsync()
 
     @action(reads=[], writes=[])
     async def fail(state: State) -> State:
@@ -3528,14 +3530,21 @@ async def test_astream_result_non_streaming_exception_skips_post_end_stream():
         .with_actions(fail)
         .with_entrypoint("fail")
         .with_tracker(stream_event_tracker)
+        .with_hooks(action_tracker, async_stream_event_tracker)
         .build()
     )
 
     with pytest.raises(ValueError, match="original failure"):
         await app.astream_result(halt_after=["fail"])
 
+    # Action-hook counts and both sync/async stream-hook checks originate from
+    # shxvaamm's PR #1110 (test_astream_result_non_streaming_failure_does_not_call_post_end_stream).
+    assert len(action_tracker.pre_called) == 1
+    assert len(action_tracker.post_called) == 1
     assert len(stream_event_tracker.pre_start_stream_calls) == 0
     assert len(stream_event_tracker.post_end_stream_calls) == 0
+    assert len(async_stream_event_tracker.pre_start_stream_calls) == 0
+    assert len(async_stream_event_tracker.post_end_stream_calls) == 0
 
 
 async def test_astream_result_started_stream_setup_exception_calls_post_end_stream():

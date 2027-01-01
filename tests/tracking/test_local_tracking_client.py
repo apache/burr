@@ -165,7 +165,8 @@ def test_application_tracks_end_to_end_broken(tmpdir: str):
     assert len(post_run[-1].exception) > 0 and "Broken" in post_run[-1].exception
 
 
-async def test_astream_result_preserves_non_streaming_action_exception(tmpdir: str):
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+async def test_astream_result_preserves_non_streaming_action_exception(tmpdir: str, is_async: bool):
     """A non-streaming action failure must reach the caller unchanged when tracking is on.
 
     Regression test for https://github.com/apache/burr/issues/999 -- the local tracking client
@@ -175,9 +176,19 @@ async def test_astream_result_preserves_non_streaming_action_exception(tmpdir: s
     app_id = str(uuid.uuid4())
     log_dir = os.path.join(tmpdir, "tracking")
 
-    @action(reads=[], writes=[])
-    async def fail(state: State) -> State:
-        raise ValueError("original failure")
+    # The synchronous failing action case originates from xihaian251's PR #1000
+    # (test_astream_result_failing_action_keeps_original_exception).
+    if is_async:
+
+        @action(reads=[], writes=[])
+        async def fail(state: State) -> State:
+            raise ValueError("original failure")
+
+    else:
+
+        @action(reads=[], writes=[])
+        def fail(state: State) -> State:
+            raise ValueError("original failure")
 
     app = (
         ApplicationBuilder()
