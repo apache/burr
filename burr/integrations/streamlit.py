@@ -124,9 +124,12 @@ def get_state():
 def _modify_state_machine_digraph(
     digraph: graphviz.Digraph,
     current_node: str = None,
-    prior_nodes: list = [],
+    prior_nodes: Optional[list] = None,
     next_node: str = None,
 ):
+    if prior_nodes is None:
+        prior_nodes = []
+
     def lighten_color(color, amount=0.5):
         if amount > 1:
             amount = 1
