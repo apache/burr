@@ -490,7 +490,7 @@ class MapActionsAndStates(TaskBasedParallelAction):
             tracker = _cascade_adapter(self.tracker(), context.tracker)
             state_initializer_behavior = self.state_initializer()
             state_initializer = _cascade_adapter(
-                self.state_initializer(), context.state_initializer
+                state_initializer_behavior, context.state_initializer
             )
             state_persister_behavior = self.state_persister()
             # In this case we want to ensure they share the same instance as they do in the parent
@@ -504,7 +504,9 @@ class MapActionsAndStates(TaskBasedParallelAction):
                 state_persister = state_initializer
             # In the case that they are not the same, we want to cascade the persister separately
             else:
-                state_persister = _cascade_adapter(self.state_persister(), context.state_persister)
+                state_persister = _cascade_adapter(
+                    state_persister_behavior, context.state_persister
+                )
             return SubGraphTask(
                 graph=RunnableGraph.create(action),
                 inputs=inputs,

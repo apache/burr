@@ -1227,3 +1227,40 @@ def test_map_actions_and_states_uses_same_persister_as_loader():
     assert task.state_initializer is not None
     assert task.tracker is not None
     assert task.state_persister is task.state_initializer  # This ensures they're the same
+
+
+def test_map_resolves_persistence_adapters_once_per_subgraph(monkeypatch):
+    """Each child must use the loader and saver created for that specific task."""
+    mapper = map_reduce_action(
+        action=[simple_single_fn_subgraph],
+        state=lambda state, context, inputs: (state.update(input_number=i) for i in range(2)),
+        reducer=lambda state, states: state,
+        reads=[],
+        writes=[],
+        inputs=[],
+    )
+    loaders = []
+    savers = []
+
+    def create_adapter(adapters):
+        adapter = DummyPersister()
+        adapters.append(adapter)
+        return adapter
+
+    monkeypatch.setattr(mapper, "state_initializer", lambda: create_adapter(loaders))
+    monkeypatch.setattr(mapper, "state_persister", lambda: create_adapter(savers))
+    context = ApplicationContext(
+        app_id="app_id",
+        partition_key=None,
+        sequence_id=0,
+        tracker=None,
+        state_initializer=None,
+        state_persister=None,
+        parallel_executor_factory=concurrent.futures.ThreadPoolExecutor,
+        action_name=mapper.name,
+    )
+
+    tasks = list(mapper.tasks(State(), context, inputs={}))
+    assert len(tasks) == 2
+    assert [task.state_initializer for task in tasks] == loaders
+    assert [task.state_persister for task in tasks] == savers
