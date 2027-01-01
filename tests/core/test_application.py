@@ -5156,3 +5156,95 @@ def test_initialize_from_applies_override_state_values():
     app = builder.build()
 
     assert app.state["x"] == 100
+
+
+# --- A stopped stream reports its own step, not whichever step the app is on by then -----------
+
+
+@pytest.mark.asyncio
+async def test_astream_result_abandoned_by_cancelled_consumer_reports_its_own_sequence_id():
+    """A consumer task cancelled between items leaves the stream suspended; its finalizer closes
+    it (and reports the step) only on a later loop iteration -- by then the app may already have
+    started the next step. The late report must carry the abandoned step's sequence ID, so it
+    cannot be mistaken for (and tear down the tracer context of) the step that is running."""
+    log = _EarlyStopLog()
+    reported: list = []
+
+    class SequenceHook(PostRunStepHookAsync):
+        async def post_run_step(self, *, sequence_id, exception, **future_kwargs):
+            reported.append((sequence_id, type(exception) if exception is not None else None))
+
+    act = _early_stop_action(log, is_async=True, delay=0.01)
+    app = (
+        ApplicationBuilder()
+        .with_actions(act=act)
+        .with_transitions(("act", "act"))
+        .with_hooks(SequenceHook())
+        .with_identifiers(app_id="cancelled-consumer")
+        .with_entrypoint("act")
+        .with_state(State())
+        .build()
+    )
+
+    async def consume():
+        _, container = await app.astream_result(halt_after=["act"])
+        async for _ in container:
+            await asyncio.sleep(10)  # cancelled here, between items
+
+    task = asyncio.ensure_future(consume())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    del task
+
+    # Start the next step before the abandoned stream's finalizer has had a chance to run.
+    _, container = await app.astream_result(halt_after=["act"])
+    async for _ in container:
+        pass
+    await container.get()
+    await asyncio.sleep(0.05)
+
+    assert sorted(reported, key=lambda r: r[0]) == [(0, GeneratorExit), (1, None)]
+
+
+def test_stream_result_closed_after_next_step_started_reports_its_own_sequence_id():
+    """Same invariant for the sync API: closing a stream late (after the app has moved on to the
+    next step) reports the stream's own step, and the persister stores it under that step."""
+    log = _EarlyStopLog()
+    reported: list = []
+
+    class SequenceHook(PostRunStepHook):
+        def post_run_step(self, *, sequence_id, exception, **future_kwargs):
+            reported.append((sequence_id, type(exception) if exception is not None else None))
+
+    persister = _early_stop_persister()
+    act = _early_stop_action(log, is_async=False)
+    app = (
+        ApplicationBuilder()
+        .with_actions(act=act)
+        .with_transitions(("act", "act"))
+        .with_hooks(SequenceHook())
+        .with_identifiers(app_id="late-close")
+        .with_entrypoint("act")
+        .with_state(State())
+        .with_state_persister(persister)
+        .build()
+    )
+    _, first = app.stream_result(halt_after=["act"])
+    items = iter(first)  # keep the iterator alive: dropping it would close the stream
+    next(items)
+    _, second = app.stream_result(halt_after=["act"])
+    for _ in second:
+        pass
+    second.get()
+    first.close()
+
+    assert sorted(reported, key=lambda r: r[0]) == [(0, GeneratorExit), (1, None)]
+    rows = {
+        r[0]: r[1]
+        for r in persister.connection.execute(
+            "select sequence_id, status from early_stop where app_id = 'late-close'"
+        )
+    }
+    assert rows == {0: "failed", 1: "completed"}

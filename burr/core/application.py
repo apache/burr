@@ -1609,6 +1609,10 @@ class Application(Generic[ApplicationStateType]):
                 self._set_state(new_state)
                 return result, new_state
 
+            # The callback can run long after this step (e.g. a stream abandoned by a cancelled
+            # consumer is only closed by its finalizer), when ``self.sequence_id`` has moved on.
+            step_sequence_id = self.sequence_id
+
             def callback(
                 result: Optional[dict],
                 state: State[ApplicationStateType],
@@ -1621,14 +1625,14 @@ class Application(Generic[ApplicationStateType]):
                     action=next_action,
                     state=state,
                     result=result,
-                    sequence_id=self.sequence_id,
+                    sequence_id=step_sequence_id,
                     exception=exc,
                 )
                 call_execute_method_wrapper.call_post(self, exc)
                 self._adapter_set.call_all_lifecycle_hooks_sync(
                     "post_end_stream",
                     action=next_action.name,
-                    sequence_id=self.sequence_id,
+                    sequence_id=step_sequence_id,
                     app_id=self._uid,
                     partition_key=self._partition_key,
                 )
@@ -1865,6 +1869,10 @@ class Application(Generic[ApplicationStateType]):
                 self._set_state(new_state)
                 return result, new_state
 
+            # The callback can run long after this step (e.g. a stream abandoned by a cancelled
+            # consumer is only closed by its finalizer), when ``self.sequence_id`` has moved on.
+            step_sequence_id = self.sequence_id
+
             async def callback(
                 result: Optional[dict],
                 state: State[ApplicationStateType],
@@ -1877,13 +1885,13 @@ class Application(Generic[ApplicationStateType]):
                     action=next_action,
                     state=state,
                     result=result,
-                    sequence_id=self.sequence_id,
+                    sequence_id=step_sequence_id,
                     exception=exc,
                 )
                 await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
                     "post_end_stream",
                     action=next_action.name,
-                    sequence_id=self.sequence_id,
+                    sequence_id=step_sequence_id,
                     app_id=self._uid,
                     partition_key=self._partition_key,
                 )
