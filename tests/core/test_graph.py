@@ -19,7 +19,7 @@ from typing import Callable
 
 import pytest
 
-from burr.core import Action, Condition, Result, State, default
+from burr.core import Action, Condition, Result, State, default, when
 from burr.core.graph import GraphBuilder, _validate_actions, _validate_transitions
 
 
@@ -291,3 +291,144 @@ def test_graph_builder_reuse_does_not_mutate_built_graph():
         old_graph.get_action("second")
     assert [action.name for action in new_graph.actions] == ["first", "second"]
     assert new_graph.get_action("second").name == "second"
+
+
+def _routing_graph():
+    return (
+        GraphBuilder()
+        .with_actions(
+            start=base_counter_action,
+            small=Result("count"),
+            big=Result("count"),
+            fallback=Result("count"),
+        )
+        .with_transitions(
+            ("start", "small", Condition.expr("count < 10")),
+            ("start", "big", Condition.expr("count >= 5")),
+            ("start", "fallback"),
+        )
+        .build()
+    )
+
+
+def test_evaluate_transitions_first_match_wins():
+    graph = _routing_graph()
+    evaluations = graph.evaluate_transitions("start", State({"count": 7}))
+    assert [(e.to_action, e.result, e.selected) for e in evaluations] == [
+        ("small", True, True),
+        ("big", True, False),
+        ("fallback", True, False),
+    ]
+    assert evaluations[0].from_action == "start"
+    assert evaluations[0].condition == "count < 10"
+    assert evaluations[0].is_default is False
+    assert evaluations[2].condition == "default"
+    assert evaluations[2].is_default is True
+    # The selected evaluation agrees with the runtime selection path
+    selected = [e for e in evaluations if e.selected]
+    assert len(selected) == 1
+    assert graph.get_next_node("start", State({"count": 7}), "start").name == selected[0].to_action
+
+
+def test_evaluate_transitions_default_fallback():
+    graph_no_default_match = (
+        GraphBuilder()
+        .with_actions(start=base_counter_action, big=Result("count"), fallback=Result("count"))
+        .with_transitions(
+            ("start", "big", Condition.expr("count >= 5")),
+            ("start", "fallback"),
+        )
+        .build()
+    )
+    evaluations = graph_no_default_match.evaluate_transitions("start", State({"count": 3}))
+    assert [(e.to_action, e.result, e.selected, e.is_default) for e in evaluations] == [
+        ("big", False, False, False),
+        ("fallback", True, True, True),
+    ]
+
+
+def test_evaluate_transitions_no_match():
+    graph = (
+        GraphBuilder()
+        .with_actions(start=base_counter_action, big=Result("count"))
+        .with_transitions(("start", "big", Condition.expr("count >= 5")))
+        .build()
+    )
+    evaluations = graph.evaluate_transitions("start", State({"count": 3}))
+    assert [(e.to_action, e.result, e.selected) for e in evaluations] == [("big", False, False)]
+    assert graph.get_next_node("start", State({"count": 3}), "start") is None
+
+
+@pytest.mark.parametrize("make_condition", [Condition.expr, Condition.safe_expr])
+def test_evaluate_transitions_predicate_named_default_is_not_default(make_condition):
+    # A predicate whose expression happens to be "default" reads a state key
+    # named "default"; it is not the built-in unconditional fallback.
+    graph = (
+        GraphBuilder()
+        .with_actions(start=base_counter_action, big=Result("count"))
+        .with_transitions(("start", "big", make_condition("default")))
+        .build()
+    )
+    (evaluation,) = graph.evaluate_transitions("start", State({"count": 1, "default": False}))
+    assert evaluation.condition == "default"
+    assert evaluation.result is False
+    assert evaluation.selected is False
+    assert evaluation.is_default is False
+
+
+def test_evaluate_transitions_no_outgoing_and_unknown_action():
+    graph = _routing_graph()
+    assert graph.evaluate_transitions("small", State({"count": 1})) == []
+    with pytest.raises(ValueError, match="not found"):
+        graph.evaluate_transitions("nope", State({"count": 1}))
+
+
+def test_evaluate_transitions_error_in_later_condition_is_reported_not_raised():
+    # The first condition matches, so at runtime the second condition --
+    # which reads a key missing from the state -- is never evaluated and
+    # the application runs fine. evaluate_transitions checks every edge,
+    # so the error must be reported on that edge instead of raised, and
+    # must not hide the selected transition.
+    graph = (
+        GraphBuilder()
+        .with_actions(check=Result("done"), finish=Result("done"), retry=Result("done"))
+        .with_transitions(
+            ("check", "finish", when(done=True)),
+            ("check", "retry", Condition.expr("score < 3")),
+        )
+        .build()
+    )
+    evaluations = graph.evaluate_transitions("check", State({"done": True}))
+    assert [(e.to_action, e.result, e.selected) for e in evaluations] == [
+        ("finish", True, True),
+        ("retry", None, False),
+    ]
+    assert evaluations[0].error is None
+    assert evaluations[1].error is not None
+    assert "score" in evaluations[1].error
+    # The selected evaluation still agrees with the runtime selection path
+    assert graph.get_next_node("check", State({"done": True}), "check").name == "finish"
+
+
+def test_evaluate_transitions_error_before_any_match_selects_nothing():
+    # When the erroring condition comes first, the application would raise
+    # there at runtime rather than take a later transition, so no edge is
+    # selected -- but every edge is still reported.
+    graph = (
+        GraphBuilder()
+        .with_actions(check=Result("done"), finish=Result("done"), retry=Result("done"))
+        .with_transitions(
+            ("check", "retry", Condition.expr("score < 3")),
+            ("check", "finish", when(done=True)),
+        )
+        .build()
+    )
+    evaluations = graph.evaluate_transitions("check", State({"done": True}))
+    assert [(e.to_action, e.result, e.selected) for e in evaluations] == [
+        ("retry", None, False),
+        ("finish", True, False),
+    ]
+    assert evaluations[0].error is not None
+    assert "score" in evaluations[0].error
+    assert evaluations[1].error is None
+    assert not any(e.selected for e in evaluations)

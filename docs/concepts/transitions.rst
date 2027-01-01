@@ -110,3 +110,68 @@ All keys present in the condition (E.G. ``foo`` and ``epochs`` above) must be pr
     default condition will be used.
 
 See the :ref:`transition docs <transitionref>` for more information on the transition API.
+
+-------------------------------
+Testing / Debugging Transitions
+-------------------------------
+
+Because conditions are evaluated in declaration order and the first match wins, a routing bug is often an ordering
+problem: an earlier, broader condition shadows the edge you expected to take, or a typo makes a condition never
+match. ``evaluate_transitions()`` lets you check this without running any actions. It evaluates *every* outgoing
+transition of an action against a state you supply and reports, for each one, the ``condition``, whether it
+evaluated to ``True`` (``result``), whether it is the transition that would be taken (``selected`` — the first
+match), and whether it is the default fallback (``is_default``). If a condition raises while being evaluated —
+for example, it reads a key missing from the state — that edge instead reports ``result=None`` and the error
+message in its ``error`` field, and the remaining edges are still evaluated and reported. Evaluating transitions
+does not mutate the state or advance the application.
+
+This makes routing easy to unit-test against a hypothetical ``State``:
+
+.. code-block:: python
+
+    from burr.core import GraphBuilder, Result, State, expr
+
+    graph = (
+        GraphBuilder()
+        .with_actions(start=Result("count"), small=Result("count"),
+                      big=Result("count"), fallback=Result("count"))
+        .with_transitions(
+            ("start", "small", expr("count < 10")),
+            ("start", "big", expr("count >= 5")),
+            ("start", "fallback"),  # default
+        )
+        .build()
+    )
+
+    evaluations = graph.evaluate_transitions("start", State({"count": 7}))
+    assert [(e.to_action, e.result, e.selected) for e in evaluations] == [
+        ("small", True, True),
+        ("big", True, False),      # matches, but shadowed by the earlier edge
+        ("fallback", True, False), # default always matches, but is not reached
+    ]
+
+Note how ``big`` reports ``result=True`` yet ``selected=False``: its condition is fine, it is simply shadowed by
+the earlier ``count < 10`` edge — exactly the kind of bug that is hard to spot by reading the transition list, and
+the same check surfaces typos in later conditions that would otherwise never be evaluated at runtime.
+
+On a built application, ``app.evaluate_transitions()`` does the same against the application's current state and
+the last action it ran, which is handy for inspecting routing interactively (in a notebook or REPL) when an
+application takes an unexpected turn:
+
+.. code-block:: python
+
+    for evaluation in app.evaluate_transitions():
+        print(evaluation.to_action, evaluation.condition,
+              evaluation.result, evaluation.selected)
+
+You can also pass a hypothetical state and/or action — ``app.evaluate_transitions(state=State({"count": 5}),
+from_action="counter")`` — to ask "where would we go from here if the state looked like this?" without running
+anything. If no evaluation is ``selected``, no condition matched and the application would halt after that action.
+
+Note the difference from runtime when a condition reads a key missing from the state. At runtime, evaluation
+stops at the first match, so a later condition reading a missing key is never evaluated and causes no error.
+``evaluate_transitions()`` checks every edge, so such a condition does get evaluated — but instead of raising
+and hiding the other edges, it reports ``result=None`` with the missing key named in its ``error`` field, next
+to the edge it belongs to. That makes a typo in a shadowed condition visible while the edge that would actually
+be taken still shows as ``selected``. If the erroring condition comes before any match, no edge is marked
+``selected``, since at runtime the application would raise there rather than take a later transition.
