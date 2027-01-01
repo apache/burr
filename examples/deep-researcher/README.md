@@ -36,10 +36,18 @@ Then install Python modules
 pip install -r requirements.txt
 ```
 
-You will need accounts for [Tavily search](https://tavily.com/) and the [OpenAI API](https://platform.openai.com/docs/overview). Once you have those accounts, set the environment variables TAVILY_API_KEY and OPENAI_API_KEY and run the script.
+You will need an [OpenAI API](https://platform.openai.com/docs/overview) key and a web
+search provider. By default, the example uses Tavily when `TAVILY_API_KEY` is set;
+otherwise it uses the keyless [Parallel MCP server](https://docs.parallel.ai/integrations/mcp/quickstart)
+at its anonymous rate limit. Set `DEEP_RESEARCHER_SEARCH_PROVIDER` to `tavily` or
+`parallel` to choose explicitly. Provider errors, including Parallel rate limits and
+timeouts, are returned to the caller without switching providers.
 
 ```sh
 export OPENAI_API_KEY="YOUR_OPENAI_KEY"
+# Optional: defaults to Tavily when set, otherwise Parallel's keyless MCP search.
 export TAVILY_API_KEY="YOUR_TAVILY_API_KEY"
+# Optional: select `tavily` or `parallel` instead of the default `auto`.
+export DEEP_RESEARCHER_SEARCH_PROVIDER="auto"
 python application.py
 ```
