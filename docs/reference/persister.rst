@@ -44,6 +44,9 @@ We currently support the following database integrations:
     +-------------+-----------+-----------------------------------------------------+---------------+-----------------------------------------------------+
     | Aerospike   | aerospike | :ref:`AerospikeBasePersister <syncaerospikeref>`    | ❌            | ❌                                                  |
     +-------------+-----------+-----------------------------------------------------+---------------+-----------------------------------------------------+
+    | Google      | gspread   | :ref:`GoogleSheetsBasePersister <syncsheetsref>`    | ❌            | ❌                                                  |
+    | Sheets      |           |                                                     |               |                                                     |
+    +-------------+-----------+-----------------------------------------------------+---------------+-----------------------------------------------------+
 
 We follow the naming convention ``b_dependency-library``, where the ``b_`` is used to avoid name
 clashing with the underlying library. We chose the library name in case we implement the same database
@@ -134,6 +137,13 @@ Currently we support the following, although we highly recommend you contribute 
 .. _syncaerospikeref:
 
 .. autoclass:: burr.integrations.persisters.b_aerospike.AerospikeBasePersister
+   :members:
+
+   .. automethod:: __init__
+
+.. _syncsheetsref:
+
+.. autoclass:: burr.integrations.persisters.b_google_sheets.GoogleSheetsBasePersister
    :members:
 
    .. automethod:: __init__
