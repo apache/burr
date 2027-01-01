@@ -29,7 +29,7 @@ from burr import lifecycle
 from burr.core import Action, Application, ApplicationBuilder, Result, State, action, default, expr
 from burr.core.action import streaming_action
 from burr.core.persistence import BaseStatePersister, PersistedStateData
-from burr.lifecycle.base import PreStartStreamHook
+from burr.lifecycle.base import PreStartStreamHook, PreStartStreamHookAsync
 from burr.tracking import LocalTrackingClient
 from burr.tracking.client import _allowed_project_name
 from burr.tracking.common.models import (
@@ -294,6 +294,55 @@ async def test_astream_result_partial_pre_start_stream_cleans_up_local_tracker(t
         after_types = [json.loads(line)["type"] for line in f]
     assert after_types.count("begin_stream") == 0
     assert after_types.count("end_stream") == 0
+
+
+async def test_astream_result_cancellation_closes_the_started_tracker(tmpdir: str):
+    """A cancelled ``astream_result`` must close the stream the tracker already started.
+
+    ``asyncio.CancelledError`` derives from ``BaseException``, so the handler for action
+    failures never sees it and the tracker keeps a begin event with no matching end event.
+    The cancellation lands while a later hook is still waiting, after the tracker has
+    completed its own ``pre_start_stream``.
+    """
+    app_id = str(uuid.uuid4())
+    tracker = LocalTrackingClient(
+        project="test_cancellation_closes_stream",
+        storage_dir=os.path.join(tmpdir, "tracking"),
+    )
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    class WaitingPreStartHook(PreStartStreamHookAsync):
+        async def pre_start_stream(self, **future_kwargs):
+            waiting.set()
+            await release.wait()
+
+    @streaming_action(reads=[], writes=["response"])
+    async def stream_act(state: State):
+        yield {"response": "done"}, state.update(response="done")
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(stream_act)
+        .with_entrypoint("stream_act")
+        .with_hooks(tracker, WaitingPreStartHook())
+        .with_identifiers(app_id=app_id)
+        .build()
+    )
+
+    call = asyncio.create_task(app.astream_result(halt_after=["stream_act"]))
+    await asyncio.wait_for(waiting.wait(), timeout=5)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    release.set()
+
+    assert tracker.stream_state == {}
+    log_path = os.path.join(tracker.storage_dir, app_id, LocalTrackingClient.LOG_FILENAME)
+    with open(log_path, "r") as f:
+        types = [json.loads(line)["type"] for line in f]
+    assert types.count("begin_stream") == 1
+    assert types.count("end_stream") == 1
 
 
 @pytest.mark.parametrize(

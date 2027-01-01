@@ -2041,6 +2041,39 @@ class Application(Generic[ApplicationStateType]):
                 except Exception:
                     _log_startup_cleanup_failure(next_action.name, e)
             raise
+        except BaseException as e:
+            # A cancellation is not an action failure, but a stream that was
+            # started still has to be ended: a tracker would otherwise keep a
+            # begin event with no matching end event. Since Python 3.8
+            # ``asyncio.CancelledError`` derives from ``BaseException``, so the
+            # branch above never sees it. The cleanup runs while the
+            # cancellation is already propagating, so a failure in it must not
+            # replace it either.
+            if stream_started:
+                try:
+                    await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
+                        "post_end_stream",
+                        action=next_action.name,
+                        sequence_id=self.sequence_id,
+                        app_id=self._uid,
+                        partition_key=self._partition_key,
+                    )
+                except Exception:
+                    _log_startup_cleanup_failure(next_action.name, e)
+            elif started_stream_adapters:
+                try:
+                    await LifecycleAdapterSet(
+                        *started_stream_adapters
+                    ).call_all_lifecycle_hooks_sync_and_async(
+                        "post_end_stream",
+                        action=next_action.name,
+                        sequence_id=self.sequence_id,
+                        app_id=self._uid,
+                        partition_key=self._partition_key,
+                    )
+                except Exception:
+                    _log_startup_cleanup_failure(next_action.name, e)
+            raise
         return next_action, AsyncStreamingResultContainer(
             generator, self._state, process_result, callback
         )
