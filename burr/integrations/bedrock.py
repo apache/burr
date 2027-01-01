@@ -223,7 +223,8 @@ class _BedrockBase:
 
     @property
     def name(self) -> str:
-        return self._bedrock.name
+        # with_name() sets _name on a copy of the action
+        return self._name or self._bedrock.name
 
 
 class BedrockAction(_BedrockBase, SingleStepAction):

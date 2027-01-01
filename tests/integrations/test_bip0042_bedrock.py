@@ -23,6 +23,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from burr.core.action import SingleStepAction, StreamingAction
+from burr.core.graph import GraphBuilder
 from burr.core.state import State
 
 boto3 = pytest.importorskip("boto3", reason="boto3 required for Bedrock tests")
@@ -110,6 +111,27 @@ class TestBedrockActionInterface:
         assert action.reads == ["input"]
         assert action.writes == ["output"]
         assert action.name == "bedrock_invoke"
+
+    @pytest.mark.parametrize("action_cls", [BedrockAction, BedrockStreamingAction])
+    def test_with_actions_name_is_used(self, action_cls):
+        """The name given in with_actions() wins over the constructor's name."""
+
+        def make_action(**kwargs):
+            return action_cls(
+                model_id="test-model",
+                input_mapper=lambda s: {"messages": []},
+                reads=[],
+                writes=["response"],
+                **kwargs,
+            )
+
+        graph = (
+            GraphBuilder()
+            .with_actions(ask=make_action(), review=make_action(name="other"))
+            .with_transitions(("ask", "review"))
+            .build()
+        )
+        assert [action.name for action in graph.actions] == ["ask", "review"]
 
     def test_bedrock_action_accepts_all_parameters(self):
         """Verify BedrockAction accepts all specified parameters."""
