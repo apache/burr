@@ -805,8 +805,23 @@ _MapItem = TypeVar("_MapItem")
 
 def _map_reduce_source(
     value: SyncOrAsyncGeneratorOrItemOrList[_MapItem],
+    *,
+    is_async_reducer: bool = False,
 ) -> SyncOrAsyncGenerator[_MapItem]:
-    if inspect.isgenerator(value) or inspect.isasyncgen(value):
+    if inspect.iscoroutine(value):
+        value.close()
+        raise TypeError(
+            "Async factory functions passed to map_reduce_action must be async generators "
+            "(use `yield` instead of `return`)."
+        )
+    if inspect.isasyncgen(value):
+        if not is_async_reducer:
+            raise TypeError(
+                "Async generator sources passed to map_reduce_action require an `async def` "
+                "reducer (and running with `arun`)."
+            )
+        return value
+    if inspect.isgenerator(value):
         return value
     if isinstance(value, Iterable) and not isinstance(value, State):
         return (item for item in value)
@@ -850,12 +865,15 @@ class PassThroughMapActionsAndStates(MapActionsAndStates):
             and not hasattr(actions, FunctionBasedAction.ACTION_FUNCTION)
         ):
             actions = actions(state, context, inputs)
-        return _map_reduce_source(actions)
+        return _map_reduce_source(actions, is_async_reducer=self.is_async())
 
     def states(
         self, state: State, context: ApplicationContext, inputs: Dict[str, Any]
     ) -> SyncOrAsyncGenerator[State]:
-        return _map_reduce_source(self._state_or_generator(state, context, inputs))
+        return _map_reduce_source(
+            self._state_or_generator(state, context, inputs),
+            is_async_reducer=self.is_async(),
+        )
 
     def is_async(self) -> bool:
         return inspect.iscoroutinefunction(self._reducer)

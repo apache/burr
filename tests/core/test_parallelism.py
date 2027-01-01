@@ -1122,6 +1122,72 @@ async def test_map_reduce_action_two_actions_sync_state_factory(async_reducer):
     assert len(state_calls) == (1 if async_reducer else 2)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["action", "state"])
+@pytest.mark.parametrize("async_reducer", [False, True])
+async def test_map_reduce_action_rejects_coroutine_factory(source, async_reducer):
+    async def bad_actions(state, context, inputs):
+        return [simple_single_fn_subgraph.bind(identifying_number=1000)]
+
+    async def bad_states(state, context, inputs):
+        return [state.update(input_number=100, number_to_add=10)]
+
+    def good_states(state, context, inputs):
+        return [state.update(input_number=100, number_to_add=10)]
+
+    def reduce(state, items):
+        return state.update(outputs=[item["output_number"] for item in items])
+
+    async def areduce(state, items):
+        return state.update(outputs=[item["output_number"] async for item in items])
+
+    action = map_reduce_action(
+        action=bad_actions if source == "action" else simple_single_fn_subgraph.bind(identifying_number=1000),
+        state=bad_states if source == "state" else good_states,
+        reducer=areduce if async_reducer else reduce,
+        reads=[],
+        writes=["outputs"],
+        inputs=[],
+    )
+
+    if async_reducer:
+        app = await ApplicationBuilder().with_actions(map=action).with_entrypoint("map").abuild()
+        with pytest.raises(TypeError, match="use `yield`"):
+            await app.arun(halt_after=["map"])
+    else:
+        app = ApplicationBuilder().with_actions(map=action).with_entrypoint("map").build()
+        with pytest.raises(TypeError, match="use `yield`"):
+            app.run(halt_after=["map"])
+
+
+@pytest.mark.parametrize("source", ["action", "state"])
+def test_map_reduce_action_rejects_async_generator_with_sync_reducer(source):
+    async def async_actions(state, context, inputs):
+        yield simple_single_fn_subgraph.bind(identifying_number=1000)
+
+    async def async_states(state, context, inputs):
+        yield state.update(input_number=100, number_to_add=10)
+
+    def sync_states(state, context, inputs):
+        yield state.update(input_number=100, number_to_add=10)
+
+    def reduce(state, items):
+        return state.update(outputs=[item["output_number"] for item in items])
+
+    action = map_reduce_action(
+        action=async_actions if source == "action" else simple_single_fn_subgraph.bind(identifying_number=1000),
+        state=async_states if source == "state" else sync_states,
+        reducer=reduce,
+        reads=[],
+        writes=["outputs"],
+        inputs=[],
+    )
+
+    app = ApplicationBuilder().with_actions(map=action).with_entrypoint("map").build()
+    with pytest.raises(TypeError, match="async def"):
+        app.run(halt_after=["map"])
+
+
 class DummyTracker(SyncTrackingClient):
     def __init__(self, parent: Optional["DummyTracker"] = None):
         self.parent = parent
