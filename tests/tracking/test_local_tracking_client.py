@@ -27,7 +27,9 @@ import pytest
 import burr
 from burr import lifecycle
 from burr.core import Action, Application, ApplicationBuilder, Result, State, action, default, expr
+from burr.core.action import streaming_action
 from burr.core.persistence import BaseStatePersister, PersistedStateData
+from burr.lifecycle.base import PreStartStreamHook, PreStartStreamHookAsync
 from burr.tracking import LocalTrackingClient
 from burr.tracking.client import _allowed_project_name
 from burr.tracking.common.models import (
@@ -39,6 +41,8 @@ from burr.tracking.common.models import (
     ChildApplicationModel,
     EndEntryModel,
     EndSpanModel,
+    EndStreamModel,
+    InitializeStreamModel,
     PointerModel,
 )
 from burr.visibility import TracerFactory
@@ -159,6 +163,186 @@ def test_application_tracks_end_to_end_broken(tmpdir: str):
     assert len(pre_run) == 2
     assert len(post_run) == 2
     assert len(post_run[-1].exception) > 0 and "Broken" in post_run[-1].exception
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+async def test_astream_result_preserves_non_streaming_action_exception(tmpdir: str, is_async: bool):
+    """A non-streaming action failure must reach the caller unchanged when tracking is on.
+
+    Regression test for https://github.com/apache/burr/issues/999 -- the local tracking client
+    used to raise ``KeyError`` from ``post_end_stream`` for a stream that was never started,
+    masking the exception the action raised.
+    """
+    app_id = str(uuid.uuid4())
+    log_dir = os.path.join(tmpdir, "tracking")
+
+    # The synchronous failing action case originates from xihaian251's PR #1000
+    # (test_astream_result_failing_action_keeps_original_exception).
+    if is_async:
+
+        @action(reads=[], writes=[])
+        async def fail(state: State) -> State:
+            raise ValueError("original failure")
+
+    else:
+
+        @action(reads=[], writes=[])
+        def fail(state: State) -> State:
+            raise ValueError("original failure")
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(fail)
+        .with_entrypoint("fail")
+        .with_tracker(
+            project="test_astream_result_preserves_exception",
+            tracker="local",
+            params={"storage_dir": log_dir},
+        )
+        .with_identifiers(app_id=app_id)
+        .build()
+    )
+
+    with pytest.raises(ValueError, match="original failure"):
+        await app.astream_result(halt_after=["fail"])
+
+
+async def test_astream_result_streaming_action_exception_cleans_up_local_tracker(tmpdir: str):
+    """A failing async streaming action must still close the local tracker's stream state."""
+    app_id = str(uuid.uuid4())
+    log_dir = os.path.join(tmpdir, "tracking")
+    tracker = LocalTrackingClient(
+        project="test_astream_result_streaming_failure",
+        storage_dir=log_dir,
+    )
+
+    @streaming_action(reads=[], writes=["response"])
+    async def fail_stream(state: State):
+        yield {"response": "chunk"}, None
+        raise ValueError("stream failure")
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(fail_stream)
+        .with_entrypoint("fail_stream")
+        .with_tracker(tracker)
+        .with_identifiers(app_id=app_id)
+        .build()
+    )
+
+    _, container = await app.astream_result(halt_after=["fail_stream"])
+    with pytest.raises(ValueError, match="stream failure"):
+        await container.get()
+
+    assert tracker.stream_state == {}
+    log_path = os.path.join(tracker.storage_dir, app_id, LocalTrackingClient.LOG_FILENAME)
+    with open(log_path, "r") as f:
+        events = [json.loads(line) for line in f]
+    init_events = [
+        InitializeStreamModel.model_validate(e) for e in events if e["type"] == "begin_stream"
+    ]
+    end_events = [EndStreamModel.model_validate(e) for e in events if e["type"] == "end_stream"]
+    assert len(init_events) == 1
+    assert len(end_events) == 1
+    assert end_events[0].items_streamed == 1
+
+
+async def test_astream_result_partial_pre_start_stream_cleans_up_local_tracker(tmpdir: str):
+    """Partial ``pre_start_stream`` failure must clean up already-started trackers without
+    calling ``post_end_stream`` on uninitialized trackers (which would mask the error)."""
+    app_id = str(uuid.uuid4())
+    tracker_before = LocalTrackingClient(
+        project="test_partial_init_before",
+        storage_dir=os.path.join(tmpdir, "before"),
+    )
+    tracker_after = LocalTrackingClient(
+        project="test_partial_init_after",
+        storage_dir=os.path.join(tmpdir, "after"),
+    )
+
+    class FailingPreStartHook(PreStartStreamHook):
+        def pre_start_stream(self, **future_kwargs):
+            raise RuntimeError("pre_start_stream boom")
+
+    @streaming_action(reads=[], writes=["response"])
+    async def stream_act(state: State):
+        yield {"response": "done"}, state.update(response="done")
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(stream_act)
+        .with_entrypoint("stream_act")
+        .with_hooks(tracker_before, FailingPreStartHook(), tracker_after)
+        .with_identifiers(app_id=app_id)
+        .build()
+    )
+
+    with pytest.raises(RuntimeError, match="pre_start_stream boom"):
+        await app.astream_result(halt_after=["stream_act"])
+
+    assert tracker_before.stream_state == {}
+    assert tracker_after.stream_state == {}
+
+    before_log = os.path.join(tracker_before.storage_dir, app_id, LocalTrackingClient.LOG_FILENAME)
+    with open(before_log, "r") as f:
+        before_types = [json.loads(line)["type"] for line in f]
+    assert before_types.count("begin_stream") == 1
+    assert before_types.count("end_stream") == 1
+
+    after_log = os.path.join(tracker_after.storage_dir, app_id, LocalTrackingClient.LOG_FILENAME)
+    with open(after_log, "r") as f:
+        after_types = [json.loads(line)["type"] for line in f]
+    assert after_types.count("begin_stream") == 0
+    assert after_types.count("end_stream") == 0
+
+
+async def test_astream_result_cancellation_closes_the_started_tracker(tmpdir: str):
+    """A cancelled ``astream_result`` must close the stream the tracker already started.
+
+    ``asyncio.CancelledError`` derives from ``BaseException``, so the handler for action
+    failures never sees it and the tracker keeps a begin event with no matching end event.
+    The cancellation lands while a later hook is still waiting, after the tracker has
+    completed its own ``pre_start_stream``.
+    """
+    app_id = str(uuid.uuid4())
+    tracker = LocalTrackingClient(
+        project="test_cancellation_closes_stream",
+        storage_dir=os.path.join(tmpdir, "tracking"),
+    )
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    class WaitingPreStartHook(PreStartStreamHookAsync):
+        async def pre_start_stream(self, **future_kwargs):
+            waiting.set()
+            await release.wait()
+
+    @streaming_action(reads=[], writes=["response"])
+    async def stream_act(state: State):
+        yield {"response": "done"}, state.update(response="done")
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(stream_act)
+        .with_entrypoint("stream_act")
+        .with_hooks(tracker, WaitingPreStartHook())
+        .with_identifiers(app_id=app_id)
+        .build()
+    )
+
+    call = asyncio.create_task(app.astream_result(halt_after=["stream_act"]))
+    await asyncio.wait_for(waiting.wait(), timeout=5)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    release.set()
+
+    assert tracker.stream_state == {}
+    log_path = os.path.join(tracker.storage_dir, app_id, LocalTrackingClient.LOG_FILENAME)
+    with open(log_path, "r") as f:
+        types = [json.loads(line)["type"] for line in f]
+    assert types.count("begin_stream") == 1
+    assert types.count("end_stream") == 1
 
 
 @pytest.mark.parametrize(

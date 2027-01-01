@@ -349,6 +349,20 @@ def _close_action_generator(
         )
 
 
+def _log_startup_cleanup_failure(action_name: str, in_flight: BaseException) -> None:
+    """Logs a cleanup error raised while a startup failure is already propagating.
+
+    The cleanup of an adapter that did initialize runs while the startup failure is on its
+    way out. A cleanup error must not replace it: the cleanup error is logged instead and
+    the original startup failure keeps propagating."""
+    logger.warning(
+        "Cleanup of the partially started stream for action '%s' raised while handling %r",
+        action_name,
+        in_flight,
+        exc_info=True,
+    )
+
+
 async def _aclose_action_generator(
     generator: AsyncGenerator, action_name: str, in_flight: Optional[BaseException]
 ) -> None:
@@ -1600,6 +1614,8 @@ class Application(Generic[ApplicationStateType]):
             raise
 
         # we need to track if there's any exceptions that occur during this
+        stream_started = False
+        started_stream_adapters: List[LifecycleAdapter] = []
         try:
 
             def process_result(
@@ -1654,13 +1670,15 @@ class Application(Generic[ApplicationStateType]):
                 call_execute_method_wrapper.call_post(self, None)
                 return out
             # Both the next cases start with this
-            self._adapter_set.call_all_lifecycle_hooks_sync(
+            self._adapter_set._call_lifecycle_hooks_sync_tracked(
                 "pre_start_stream",
+                started_stream_adapters,
                 action=next_action.name,
                 sequence_id=self.sequence_id,
                 app_id=self._uid,
                 partition_key=self._partition_key,
             )
+            stream_started = True
             if next_action.single_step:
                 next_action = cast(SingleStepStreamingAction, next_action)
                 generator = _run_single_step_streaming_action(
@@ -1701,6 +1719,25 @@ class Application(Generic[ApplicationStateType]):
                 exception=e,
             )
             call_execute_method_wrapper.call_post(self, e)
+            if stream_started:
+                self._adapter_set.call_all_lifecycle_hooks_sync(
+                    "post_end_stream",
+                    action=next_action.name,
+                    sequence_id=self.sequence_id,
+                    app_id=self._uid,
+                    partition_key=self._partition_key,
+                )
+            elif started_stream_adapters:
+                try:
+                    LifecycleAdapterSet(*started_stream_adapters).call_all_lifecycle_hooks_sync(
+                        "post_end_stream",
+                        action=next_action.name,
+                        sequence_id=self.sequence_id,
+                        app_id=self._uid,
+                        partition_key=self._partition_key,
+                    )
+                except Exception:
+                    _log_startup_cleanup_failure(next_action.name, e)
             raise
         return next_action, StreamingResultContainer(
             generator, self._state, process_result, callback
@@ -1856,6 +1893,13 @@ class Application(Generic[ApplicationStateType]):
         except Exception as e:
             await call_execute_method_wrapper.acall_post(self, e)
             raise
+        # A non-streaming action halted through this method never starts a stream, and a
+        # ``pre_start_stream`` hook may fail partway through adapter initialization. Track
+        # both full completion and which adapters completed ``pre_start_stream`` so we
+        # end only streams that were actually started -- avoiding both leaked stream state
+        # in initialized adapters and masking errors from uninitialized ones.
+        stream_started = False
+        started_stream_adapters: List[LifecycleAdapter] = []
         try:
 
             def process_result(
@@ -1908,13 +1952,15 @@ class Application(Generic[ApplicationStateType]):
                 return action, AsyncStreamingResultContainer.pass_through(
                     results=result, final_state=state
                 )
-            await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
+            await self._adapter_set._call_lifecycle_hooks_sync_and_async_tracked(
                 "pre_start_stream",
+                started_stream_adapters,
                 action=next_action.name,
                 sequence_id=self.sequence_id,
                 app_id=self._uid,
                 partition_key=self._partition_key,
             )
+            stream_started = True
             if next_action.single_step:
                 next_action = cast(SingleStepStreamingAction, next_action)
                 if not next_action.is_async():
@@ -1971,13 +2017,60 @@ class Application(Generic[ApplicationStateType]):
                 exception=e,
             )
             await call_execute_method_wrapper.acall_post(self, e)
-            await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
-                "post_end_stream",
-                action=next_action.name,
-                sequence_id=self.sequence_id,
-                app_id=self._uid,
-                partition_key=self._partition_key,
-            )
+            if stream_started:
+                await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
+                    "post_end_stream",
+                    action=next_action.name,
+                    sequence_id=self.sequence_id,
+                    app_id=self._uid,
+                    partition_key=self._partition_key,
+                )
+            elif started_stream_adapters:
+                try:
+                    await LifecycleAdapterSet(
+                        *started_stream_adapters
+                    ).call_all_lifecycle_hooks_sync_and_async(
+                        "post_end_stream",
+                        action=next_action.name,
+                        sequence_id=self.sequence_id,
+                        app_id=self._uid,
+                        partition_key=self._partition_key,
+                    )
+                except Exception:
+                    _log_startup_cleanup_failure(next_action.name, e)
+            raise
+        except BaseException as e:
+            # A cancellation is not an action failure, but a stream that was
+            # started still has to be ended: a tracker would otherwise keep a
+            # begin event with no matching end event. Since Python 3.8
+            # ``asyncio.CancelledError`` derives from ``BaseException``, so the
+            # branch above never sees it. The cleanup runs while the
+            # cancellation is already propagating, so a failure in it must not
+            # replace it either.
+            if stream_started:
+                try:
+                    await self._adapter_set.call_all_lifecycle_hooks_sync_and_async(
+                        "post_end_stream",
+                        action=next_action.name,
+                        sequence_id=self.sequence_id,
+                        app_id=self._uid,
+                        partition_key=self._partition_key,
+                    )
+                except Exception:
+                    _log_startup_cleanup_failure(next_action.name, e)
+            elif started_stream_adapters:
+                try:
+                    await LifecycleAdapterSet(
+                        *started_stream_adapters
+                    ).call_all_lifecycle_hooks_sync_and_async(
+                        "post_end_stream",
+                        action=next_action.name,
+                        sequence_id=self.sequence_id,
+                        app_id=self._uid,
+                        partition_key=self._partition_key,
+                    )
+                except Exception:
+                    _log_startup_cleanup_failure(next_action.name, e)
             raise
         return next_action, AsyncStreamingResultContainer(
             generator, self._state, process_result, callback

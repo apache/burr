@@ -39,6 +39,19 @@ class InvalidLifecycleHook(Exception):
     pass
 
 
+def _discard_hook_outcome(task: "asyncio.Task") -> None:
+    """Consumes the outcome of a lifecycle hook that is no longer awaited.
+
+    A hook that is still running when another hook fails keeps running in the background.
+    Retrieving its outcome here keeps a late failure from being reported as an
+    unretrieved task exception.
+
+    :param task: The finished task to consume the outcome of.
+    """
+    if not task.cancelled():
+        task.exception()
+
+
 def validate_hook_fn(fn: Callable):
     """Validates that a function forms a valid hook. This means:
     1. Function returns nothing
@@ -204,6 +217,67 @@ class LifecycleAdapterSet:
         """
         self.call_all_lifecycle_hooks_sync(hook_name, **kwargs)
         await self.call_all_lifecycle_hooks_async(hook_name, **kwargs)
+
+    def _call_lifecycle_hooks_sync_tracked(
+        self,
+        hook_name: str,
+        completed_adapters: List["LifecycleAdapter"],
+        /,
+        **kwargs,
+    ):
+        """Calls all synchronous hooks for ``hook_name``, appending each adapter to
+        ``completed_adapters`` once its hook succeeds."""
+        if not self._does_hook(hook_name, False):
+            return
+        for adapter in self.sync_hooks[hook_name]:
+            getattr(adapter, hook_name)(**kwargs)
+            completed_adapters.append(adapter)
+
+    async def _call_lifecycle_hooks_sync_and_async_tracked(
+        self,
+        hook_name: str,
+        completed_adapters: List["LifecycleAdapter"],
+        /,
+        **kwargs,
+    ):
+        """Calls all sync and async hooks for ``hook_name``, appending each adapter to
+        ``completed_adapters`` once its hook succeeds.
+
+        Async hooks run concurrently and the first failure is propagated to the caller
+        immediately -- the remaining hooks are not awaited, so a failing hook is never
+        blocked by another hook that is still running. Hooks that are still pending when
+        the failure happens keep running in the background and their outcome is ignored.
+        Only the hooks that completed before the failure are added to
+        ``completed_adapters``, since those are the ones that initialized state.
+        """
+        self._call_lifecycle_hooks_sync_tracked(hook_name, completed_adapters, **kwargs)
+        if not self._does_hook(hook_name, True):
+            return
+        adapters = self.async_hooks[hook_name]
+        if not adapters:
+            return
+        completed = [False] * len(adapters)
+
+        async def run_hook(index: int, adapter: "LifecycleAdapter"):
+            await getattr(adapter, hook_name)(**kwargs)
+            completed[index] = True
+
+        tasks = [
+            asyncio.ensure_future(run_hook(index, adapter))
+            for index, adapter in enumerate(adapters)
+        ]
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            completed_adapters.extend(
+                adapter for index, adapter in enumerate(adapters) if completed[index]
+            )
+            for task in tasks:
+                task.add_done_callback(_discard_hook_outcome)
+            raise
+        completed_adapters.extend(
+            adapter for index, adapter in enumerate(adapters) if completed[index]
+        )
 
     @property
     def adapters(self) -> List["LifecycleAdapter"]:
