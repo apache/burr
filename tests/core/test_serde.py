@@ -15,6 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import json
+
 import pytest
 
 from burr.core import State
@@ -104,3 +106,27 @@ def test_envelope_without_imported_deserializer_still_raises():
 
     assert "some.serde.that.is.not.imported" in str(exc_info.value)
     assert "imported" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {1: "a", 2: "b"},
+        {1: "a", "1": "b"},
+        {1.5: "a", None: "b", False: "c"},
+        {1: {2: [{3: "a"}]}, "list": [{4: "b"}]},
+        {KEY: "hello", 1: "a"},
+    ],
+    ids=["int", "int and str", "other types", "nested", "serde key"],
+)
+def test_dict_with_keys_that_are_not_strings_round_trips(value):
+    """JSON only has string keys, so 1 would come back as "1"."""
+    restored = deserialize(json.loads(json.dumps(serialize(value))))
+
+    assert restored == value
+    assert [type(key) for key in restored] == [type(key) for key in value]
+
+
+def test_dict_with_a_key_that_json_rejects_still_raises():
+    with pytest.raises(TypeError):
+        json.dumps(serialize({(1, 2): "a", 1: "b"}))
