@@ -2126,7 +2126,11 @@ class Application(Generic[ApplicationStateType]):
         it evaluated to ``True``, and which transition would be selected
         (the first matching one, including the default fallback). If no
         transition matches, none is marked ``selected`` and the application
-        would halt after ``from_action``.
+        would halt after ``from_action``. A condition that raises while
+        being evaluated (for example, it reads a key missing from the
+        state) is reported with ``result=None`` and the error message in
+        ``error`` instead of aborting the whole evaluation; the remaining
+        transitions are still reported.
 
         This does not mutate the application's state or advance it.
 

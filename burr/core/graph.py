@@ -51,19 +51,27 @@ class TransitionEvaluation:
     :param condition: Name of the transition condition. For
         ``Condition.expr``/``Condition.safe_expr`` this is the expression
         string itself; for the default transition it is ``"default"``.
-    :param result: Whether the condition evaluated to ``True``.
+    :param result: Whether the condition evaluated to ``True``, or ``None``
+        if evaluating the condition raised an error (see ``error``).
     :param selected: Whether this is the transition the application would
         take, i.e. the first one (in declaration order) whose condition
-        evaluated to ``True``. At most one evaluation is selected.
+        evaluated to ``True``. At most one evaluation is selected. If a
+        condition errors before any match is found, no evaluation is
+        selected, since the application would raise rather than take a
+        later transition.
     :param is_default: Whether this is the default (fallback) transition.
+    :param error: The error raised while evaluating the condition (for
+        example, because it reads a key missing from the state), or
+        ``None`` if the condition evaluated successfully.
     """
 
     from_action: str
     to_action: str
     condition: str
-    result: bool
+    result: Optional[bool]
     selected: bool
     is_default: bool
+    error: Optional[str] = None
 
 
 def _validate_actions(actions: Optional[List[Action]]):
@@ -224,6 +232,18 @@ class Graph:
         outgoing conditions so each one can be inspected; condition
         resolvers should therefore be pure functions of state.
 
+        A condition that raises while being evaluated -- for example,
+        because it reads a key missing from ``state`` -- does not abort
+        the whole evaluation. Its evaluation instead reports
+        ``result=None``, ``selected=False`` and the error message in
+        ``error``, and the remaining transitions are still evaluated and
+        reported. This matters when the erroring condition sits behind an
+        earlier match: at runtime the application stops at the first match
+        and never evaluates it, so it should not hide the selected
+        transition here either. If a condition errors before any match is
+        found, no transition is marked ``selected``, since the application
+        would raise rather than take a later transition.
+
         Evaluating transitions does not mutate the state or advance the
         application.
 
@@ -233,15 +253,22 @@ class Graph:
         :return: One :class:`TransitionEvaluation` per outgoing transition,
             in declaration order. Empty if the action has no outgoing
             transitions.
-        :raises ValueError: If ``from_action`` is not an action in the graph,
-            or a condition reads a key missing from ``state``.
+        :raises ValueError: If ``from_action`` is not an action in the graph.
         """
         self.get_action(from_action)  # validates that the action exists
         evaluations = []
         selected_found = False
+        selection_blocked = False
         for to_action, condition in self._adjacency_map.get(from_action, []):
-            result = bool(condition.run(state)[Condition.KEY])
-            selected = result and not selected_found
+            error = None
+            try:
+                result = bool(condition.run(state)[Condition.KEY])
+            except Exception as exc:
+                result = None
+                error = str(exc)
+                if not selected_found:
+                    selection_blocked = True
+            selected = bool(result) and not selected_found and not selection_blocked
             selected_found = selected_found or selected
             evaluations.append(
                 TransitionEvaluation(
@@ -251,6 +278,7 @@ class Graph:
                     result=result,
                     selected=selected,
                     is_default=condition is default,
+                    error=error,
                 )
             )
         return evaluations

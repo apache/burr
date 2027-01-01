@@ -120,8 +120,10 @@ problem: an earlier, broader condition shadows the edge you expected to take, or
 match. ``evaluate_transitions()`` lets you check this without running any actions. It evaluates *every* outgoing
 transition of an action against a state you supply and reports, for each one, the ``condition``, whether it
 evaluated to ``True`` (``result``), whether it is the transition that would be taken (``selected`` — the first
-match), and whether it is the default fallback (``is_default``). Evaluating transitions does not mutate the state
-or advance the application.
+match), and whether it is the default fallback (``is_default``). If a condition raises while being evaluated —
+for example, it reads a key missing from the state — that edge instead reports ``result=None`` and the error
+message in its ``error`` field, and the remaining edges are still evaluated and reported. Evaluating transitions
+does not mutate the state or advance the application.
 
 This makes routing easy to unit-test against a hypothetical ``State``:
 
@@ -164,5 +166,12 @@ application takes an unexpected turn:
 
 You can also pass a hypothetical state and/or action — ``app.evaluate_transitions(state=State({"count": 5}),
 from_action="counter")`` — to ask "where would we go from here if the state looked like this?" without running
-anything. If no evaluation is ``selected``, no condition matched and the application would halt after that action;
-if a condition reads a key missing from the state, evaluation raises ``ValueError``, just as it would at runtime.
+anything. If no evaluation is ``selected``, no condition matched and the application would halt after that action.
+
+Note the difference from runtime when a condition reads a key missing from the state. At runtime, evaluation
+stops at the first match, so a later condition reading a missing key is never evaluated and causes no error.
+``evaluate_transitions()`` checks every edge, so such a condition does get evaluated — but instead of raising
+and hiding the other edges, it reports ``result=None`` with the missing key named in its ``error`` field, next
+to the edge it belongs to. That makes a typo in a shadowed condition visible while the edge that would actually
+be taken still shows as ``selected``. If the erroring condition comes before any match, no edge is marked
+``selected``, since at runtime the application would raise there rather than take a later transition.

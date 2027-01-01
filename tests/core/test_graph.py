@@ -19,7 +19,7 @@ from typing import Callable
 
 import pytest
 
-from burr.core import Action, Condition, Result, State, default
+from burr.core import Action, Condition, Result, State, default, when
 from burr.core.graph import GraphBuilder, _validate_actions, _validate_transitions
 
 
@@ -381,3 +381,54 @@ def test_evaluate_transitions_no_outgoing_and_unknown_action():
     assert graph.evaluate_transitions("small", State({"count": 1})) == []
     with pytest.raises(ValueError, match="not found"):
         graph.evaluate_transitions("nope", State({"count": 1}))
+
+
+def test_evaluate_transitions_error_in_later_condition_is_reported_not_raised():
+    # The first condition matches, so at runtime the second condition --
+    # which reads a key missing from the state -- is never evaluated and
+    # the application runs fine. evaluate_transitions checks every edge,
+    # so the error must be reported on that edge instead of raised, and
+    # must not hide the selected transition.
+    graph = (
+        GraphBuilder()
+        .with_actions(check=Result("done"), finish=Result("done"), retry=Result("done"))
+        .with_transitions(
+            ("check", "finish", when(done=True)),
+            ("check", "retry", Condition.expr("score < 3")),
+        )
+        .build()
+    )
+    evaluations = graph.evaluate_transitions("check", State({"done": True}))
+    assert [(e.to_action, e.result, e.selected) for e in evaluations] == [
+        ("finish", True, True),
+        ("retry", None, False),
+    ]
+    assert evaluations[0].error is None
+    assert evaluations[1].error is not None
+    assert "score" in evaluations[1].error
+    # The selected evaluation still agrees with the runtime selection path
+    assert graph.get_next_node("check", State({"done": True}), "check").name == "finish"
+
+
+def test_evaluate_transitions_error_before_any_match_selects_nothing():
+    # When the erroring condition comes first, the application would raise
+    # there at runtime rather than take a later transition, so no edge is
+    # selected -- but every edge is still reported.
+    graph = (
+        GraphBuilder()
+        .with_actions(check=Result("done"), finish=Result("done"), retry=Result("done"))
+        .with_transitions(
+            ("check", "retry", Condition.expr("score < 3")),
+            ("check", "finish", when(done=True)),
+        )
+        .build()
+    )
+    evaluations = graph.evaluate_transitions("check", State({"done": True}))
+    assert [(e.to_action, e.result, e.selected) for e in evaluations] == [
+        ("retry", None, False),
+        ("finish", True, False),
+    ]
+    assert evaluations[0].error is not None
+    assert "score" in evaluations[0].error
+    assert evaluations[1].error is None
+    assert not any(e.selected for e in evaluations)
