@@ -464,3 +464,36 @@ async def test_async_save_and_load_from_sqlite_persister_end_to_end(tmp_path):
         raise e
     finally:
         await sqlite_persister_2.close()
+
+
+@pytest.mark.asyncio
+async def test_async_sqlite_persister_delete(tmp_path):
+    db_path = str(tmp_path / "test_async_delete.db")
+    async with AsyncSQLitePersister.from_values(
+        db_path=db_path, table_name="test_table"
+    ) as persister:
+        await persister.initialize()
+        await persister.save("pk1", "app1", 1, "pos1", State({"v": 1}), "completed")
+        await persister.save("pk1", "app1", 2, "pos2", State({"v": 2}), "completed")
+        await persister.save("pk1", "app2", 1, "pos1", State({"v": 10}), "completed")
+        await persister.save("pk2", "app1", 1, "pos1", State({"v": 20}), "completed")
+        await persister.save(None, "app_default", 1, "pos1", State({"v": 30}), "completed")
+
+        # Idempotent delete of non-existent app
+        assert await persister.delete("pk1", "missing_app") is None
+
+        # Delete removes all sequence_ids for (pk1, app1) only
+        assert await persister.delete("pk1", "app1") is None
+        assert await persister.load("pk1", "app1") is None
+        assert await persister.load("pk1", "app1", sequence_id=1) is None
+        assert await persister.list_app_ids("pk1") == ["app2"]
+        assert (await persister.load("pk1", "app2"))["state"]["v"] == 10
+        assert (await persister.load("pk2", "app1"))["state"]["v"] == 20
+
+        # Repeating delete is a safe no-op
+        await persister.delete("pk1", "app1")
+
+        # None partition_key maps to PARTITION_KEY_DEFAULT
+        await persister.delete(None, "app_default")
+        assert await persister.load(None, "app_default") is None
+        assert await persister.list_app_ids(None) == []

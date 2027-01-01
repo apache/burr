@@ -73,6 +73,16 @@ Internally, this interface combines the following two interfaces:
 
     .. automethod:: __init__
 
+.. note::
+    ``delete(partition_key, app_id)`` is non-abstract on :py:class:`BaseStateSaver <burr.core.persistence.BaseStateSaver>`
+    and :py:class:`AsyncBaseStateSaver <burr.core.persistence.AsyncBaseStateSaver>` (raising ``NotImplementedError`` by default
+    so existing custom persisters keep working). It is currently implemented for
+    :py:class:`InMemoryPersister <burr.core.persistence.InMemoryPersister>`,
+    :py:class:`AsyncInMemoryPersister <burr.core.persistence.AsyncInMemoryPersister>`,
+    :py:class:`SQLitePersister <burr.core.persistence.SQLitePersister>`,
+    :py:class:`AsyncSQLitePersister <burr.integrations.persisters.b_aiosqlite.AsyncSQLitePersister>`,
+    and the no-op dev-null persisters.
+
 Note we also have the corresponding async implementations:
 
 .. autoclass:: burr.core.persistence.AsyncBaseStatePersister

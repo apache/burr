@@ -319,6 +319,29 @@ class AsyncSQLitePersister(AsyncBaseStatePersister, BaseCopyable):
         )
         await self.connection.commit()
 
+    async def delete(self, partition_key: Optional[str], app_id: str, **kwargs) -> None:
+        """Asynchronously deletes all persisted rows for ``(partition_key, app_id)``.
+
+        Uses the leading columns of the composite primary key
+        ``(partition_key, app_id, sequence_id, position)`` and is a no-op when
+        no matching rows exist.
+
+        :param partition_key: The partition key; ``None`` maps to ``PARTITION_KEY_DEFAULT``.
+        :param app_id: The identifier for the app instance to remove.
+        """
+        partition_key = (
+            partition_key
+            if partition_key is not None
+            else AsyncSQLitePersister.PARTITION_KEY_DEFAULT
+        )
+        logger.debug("deleting %s, %s", partition_key, app_id)
+        cursor = await self.connection.cursor()
+        await cursor.execute(
+            f"DELETE FROM {self.table_name} WHERE partition_key = ? AND app_id = ?",
+            (partition_key, app_id),
+        )
+        await self.connection.commit()
+
     async def cleanup(self):
         """Closes the connection to the database."""
         await self.connection.close()
