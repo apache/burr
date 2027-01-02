@@ -5123,6 +5123,27 @@ def test_application__process_control_flow_params():
     assert inputs == {}
 
 
+def test_halt_before_action_with_tag_like_name():
+    @action(reads=[], writes=["ran"])
+    def mark_ran(state: State) -> State:
+        return state.update(ran=True)
+
+    app = (
+        ApplicationBuilder()
+        .with_actions(start=Result("ran"), **{"@tagger": mark_ran})
+        .with_state(ran=False)
+        .with_entrypoint("start")
+        .with_transitions(("start", "@tagger"))
+        .build()
+    )
+
+    next_action, result, state = app.run(halt_before=["@tagger"])
+
+    assert next_action.name == "@tagger"
+    assert result is None
+    assert state["ran"] is False
+
+
 def test_initialize_from_applies_override_state_values():
     class FakeStateLoader(BaseStateLoader):
         def load(self, partition_key, app_id, sequence_id):

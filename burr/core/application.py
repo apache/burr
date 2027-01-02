@@ -1217,7 +1217,7 @@ class Application(Generic[ApplicationStateType]):
         actions = []
         tags = []
         for action in action_list:
-            if action.startswith("@tag"):
+            if action.startswith("@tag:"):
                 tags.append(action[len("@tag:") :])
             else:
                 actions.append(action)
