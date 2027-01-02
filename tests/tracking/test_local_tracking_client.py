@@ -745,3 +745,43 @@ def test_local_tracking_client_copy():
     assert copy.project_id == tracking_client.project_id
     assert copy.serde_kwargs == tracking_client.serde_kwargs
     assert copy.storage_dir == tracking_client.storage_dir
+
+
+def test_local_backend_last_written_follows_the_log(tmpdir):
+    """Appending steps to a log doesn't touch the directory it is in, so the times (and
+    the order) of apps and projects have to come from the log."""
+    # The server backend needs the optional tracking-server extra (aiofiles)
+    pytest.importorskip("aiofiles")
+    from burr.tracking.server.backend import LocalBackend
+
+    def create_app(project: str, app_id: str, directory_time: int, log_time: int):
+        app_dir = os.path.join(tmpdir, project, app_id)
+        os.makedirs(app_dir)
+        log_path = os.path.join(app_dir, "log.jsonl")
+        with open(log_path, "w", encoding="utf-8"):
+            pass
+        os.utime(log_path, (log_time, log_time))
+        os.utime(app_dir, (directory_time, directory_time))
+
+    create_app("active", "still-running", directory_time=1_000, log_time=5_000)
+    create_app("active", "started-later", directory_time=2_000, log_time=3_000)
+    create_app("idle", "finished", directory_time=1_000, log_time=4_000)
+    # A directory without a log only has its own time
+    os.makedirs(os.path.join(tmpdir, "idle", "no-log"))
+    os.utime(os.path.join(tmpdir, "idle", "no-log"), (500, 500))
+    for project in ("active", "idle"):
+        os.utime(os.path.join(tmpdir, project), (2_000, 2_000))
+
+    backend = LocalBackend(path=str(tmpdir))
+    apps, total = asyncio.run(backend.list_apps(None, "active", None))
+    projects = asyncio.run(backend.list_projects(None))
+
+    assert total == 2
+    assert [(app.app_id, app.last_written.timestamp()) for app in apps] == [
+        ("still-running", 5_000),
+        ("started-later", 3_000),
+    ]
+    assert {project.id: project.last_written.timestamp() for project in projects} == {
+        "active": 5_000,
+        "idle": 4_000,
+    }

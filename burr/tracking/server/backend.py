@@ -418,6 +418,21 @@ class LocalBackend(BackendBase, AnnotationsBackendMixin):
                     annotations.append(parsed)
         return annotations
 
+    async def _get_last_written(self, app_path: str) -> float:
+        """Gets the time an app was last written to, as a timestamp.
+
+        Steps are appended to the log file, which does not change the modification time
+        of the directory, so we have to look at both.
+
+        :param app_path: Path to the directory of the app
+        :return: The latest modification time of the directory and its log file
+        """
+        last_written = await aiofilesos.path.getmtime(app_path)
+        log_path = os.path.join(app_path, "log.jsonl")
+        if os.path.exists(log_path):
+            last_written = max(last_written, await aiofilesos.path.getmtime(log_path))
+        return last_written
+
     async def list_projects(self, request: fastapi.Request) -> Sequence[schema.Project]:
         out = []
         if not os.path.exists(self.path):
@@ -425,14 +440,20 @@ class LocalBackend(BackendBase, AnnotationsBackendMixin):
         for entry in await aiofilesos.listdir(self.path):
             full_path = os.path.join(self.path, entry)
             if os.path.isdir(full_path):
+                project_entries = await aiofilesos.listdir(full_path)
+                last_written = await aiofilesos.path.getmtime(full_path)
+                for project_entry in project_entries:
+                    app_path = os.path.join(full_path, project_entry)
+                    if os.path.isdir(app_path):
+                        last_written = max(last_written, await self._get_last_written(app_path))
                 out.append(
                     schema.Project(
                         name=entry,
                         id=entry,
                         uri=get_uri(entry),
-                        last_written=await aiofilesos.path.getmtime(full_path),
+                        last_written=last_written,
                         created=await aiofilesos.path.getctime(full_path),
-                        num_apps=len(await aiofilesos.listdir(full_path)),
+                        num_apps=len(project_entries),
                     )
                 )
         return out
@@ -490,7 +511,7 @@ class LocalBackend(BackendBase, AnnotationsBackendMixin):
                         app_id=entry,
                         partition_key=metadata.partition_key,
                         first_written=await aiofilesos.path.getctime(full_path),
-                        last_written=await aiofilesos.path.getmtime(full_path),
+                        last_written=await self._get_last_written(full_path),
                         num_steps=await self.get_number_of_steps(log_path),
                         tags={},
                         parent_pointer=metadata.parent_pointer,
