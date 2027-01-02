@@ -15,6 +15,14 @@
 # specific language governing permissions and limitations
 # under the License.
 
+"""FastAPI application for the Burr UI server (``burr`` CLI, ``python -m burr.tracking.server.run``).
+
+The demo routers (counter, chatbot, email assistant, streaming chatbot, deep researcher)
+each build their own local tracking client, and are not mounted unless the
+``BURR_SERVER_DEMOS`` environment variable is set to ``1``, ``true`` or ``yes``
+(case-insensitive). The ``burr-demo`` CLI entry point sets it; a plain ``burr`` does not.
+"""
+
 import asyncio
 import importlib
 import importlib.metadata
@@ -25,9 +33,11 @@ from importlib.resources import files
 from typing import Optional, Sequence
 
 from starlette import status
+from starlette.responses import JSONResponse
 
 # TODO -- remove this, just for testing
 from burr.log_setup import setup_logging
+from burr.tracking.common.identifiers import InvalidIdentifier
 from burr.tracking.server.backend import (
     AnnotationsBackendMixin,
     BackendBase,
@@ -82,6 +92,12 @@ except ImportError as e:
     # )
 
 SERVE_STATIC = os.getenv("BURR_SERVE_STATIC", "true").lower() == "true"
+
+
+def _demos_enabled() -> bool:
+    """Whether the demo routers should be mounted: ``BURR_SERVER_DEMOS`` set to a truthy value."""
+    return os.getenv("BURR_SERVER_DEMOS", "").strip().lower() in ("1", "true", "yes")
+
 
 SENTINEL_PARTITION_KEY = "__none__"
 
@@ -154,12 +170,14 @@ async def lifespan(app: FastAPI):
     await backend.lifespan(app).__anext__()
 
 
-def _get_app_spec() -> BackendSpec:
+def _get_app_spec(mount_demos: Optional[bool] = None) -> BackendSpec:
     """Computes the backend spec from the current backend configuration."""
     is_indexing_backend = isinstance(backend, IndexingBackendMixin)
     is_snapshotting_backend = isinstance(backend, SnapshottingBackendMixin)
     is_annotations_backend = isinstance(backend, AnnotationsBackendMixin)
-    supports_demos = backend.supports_demos()
+    if mount_demos is None:
+        mount_demos = _demos_enabled()
+    supports_demos = backend.supports_demos() and mount_demos
     return BackendSpec(
         indexing=is_indexing_backend,
         snapshotting=is_snapshotting_backend,
@@ -231,17 +249,35 @@ def _mount_mcp(ui_app: FastAPI) -> None:
     logger.info("Serving MCP at /mcp (tool groups: %s)", ", ".join(groups))
 
 
-def create_burr_ui_app(serve_static: bool = SERVE_STATIC) -> FastAPI:
+def create_burr_ui_app(
+    serve_static: bool = SERVE_STATIC, mount_demos: Optional[bool] = None
+) -> FastAPI:
     """Create a fully-configured Burr UI FastAPI application.
 
-    This factory creates a new FastAPI instance with all Burr UI routes,
+    This factory creates a new FastAPI instance with all Burr UI routes, (optionally) the
     demo routers, and (optionally) static file serving configured.
+
+    The app does not authenticate requests. Serve it on localhost (the default for the
+    ``burr`` CLI and for ``python -m burr.tracking.server.run``) or put it behind an
+    authenticating reverse proxy when exposing it beyond the local machine.
 
     :param serve_static: Whether to serve the React UI static files. Defaults to
         the BURR_SERVE_STATIC environment variable (true by default).
+    :param mount_demos: Whether to mount the demo routers (counter, chatbot, ...). Defaults
+        to the BURR_SERVER_DEMOS environment variable, read when the app is created; the
+        demos are off unless it is set to 1, true or yes.
     :return: A fully-configured FastAPI application.
     """
+    if mount_demos is None:
+        mount_demos = _demos_enabled()
     ui_app = FastAPI(lifespan=lifespan)
+
+    @ui_app.exception_handler(InvalidIdentifier)
+    async def invalid_identifier_to_400(request: Request, exc: InvalidIdentifier):
+        # An identifier that cannot be used as a path segment under the storage directory
+        # (the tracking client behind the demo routes raises this) is a client error, so
+        # report it as 400 with the reason rather than letting it surface as a 500.
+        return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"detail": str(exc)})
 
     @ui_app.get("/ready")
     def is_ready():
@@ -254,7 +290,7 @@ def create_burr_ui_app(serve_static: bool = SERVE_STATIC) -> FastAPI:
 
     @ui_app.get("/api/v0/metadata/app_spec", response_model=BackendSpec)
     def get_app_spec():
-        return _get_app_spec()
+        return _get_app_spec(mount_demos=mount_demos)
 
     @ui_app.get("/api/v0/projects", response_model=Sequence[schema.Project])
     async def get_projects(request: Request) -> Sequence[schema.Project]:
@@ -401,12 +437,17 @@ def create_burr_ui_app(serve_static: bool = SERVE_STATIC) -> FastAPI:
                 burr_version = "unknown"
         return {"version": burr_version}
 
-    # Examples -- todo -- put them behind `if` statements
-    ui_app.include_router(chatbot.router, prefix="/api/v0/chatbot")
-    ui_app.include_router(email_assistant.router, prefix="/api/v0/email_assistant")
-    ui_app.include_router(streaming_chatbot.router, prefix="/api/v0/streaming_chatbot")
-    ui_app.include_router(deep_researcher.router, prefix="/api/v0/deep_researcher")
-    ui_app.include_router(counter.router, prefix="/api/v0/counter")
+    # The demo routers are opt-in: each builds its own local tracking client on ~/.burr,
+    # so a plain `burr` server only mounts them when BURR_SERVER_DEMOS asks for it
+    # (`burr-demo` sets it).
+    if mount_demos:
+        ui_app.include_router(chatbot.router, prefix="/api/v0/chatbot")
+        ui_app.include_router(email_assistant.router, prefix="/api/v0/email_assistant")
+        ui_app.include_router(streaming_chatbot.router, prefix="/api/v0/streaming_chatbot")
+        ui_app.include_router(deep_researcher.router, prefix="/api/v0/deep_researcher")
+        ui_app.include_router(counter.router, prefix="/api/v0/counter")
+    else:
+        logger.info("Demo routers are not mounted; set BURR_SERVER_DEMOS=true to enable them.")
 
     # Before the React catch-all route below
     _mount_mcp(ui_app)
@@ -474,6 +515,7 @@ def mount_burr_ui(
     path: str = "/burr",
     name: str = "burr-ui",
     serve_static: bool = SERVE_STATIC,
+    mount_demos: Optional[bool] = None,
 ) -> FastAPI:
     """Mount the Burr UI inside another FastAPI app.
 
@@ -485,9 +527,11 @@ def mount_burr_ui(
     :param name: Name for the mounted sub-application. Defaults to "burr-ui".
     :param serve_static: Whether to serve the React UI static files. Defaults to
         the BURR_SERVE_STATIC environment variable (true by default).
+    :param mount_demos: Whether to mount the demo routers. Defaults to the
+        BURR_SERVER_DEMOS environment variable (off unless set to 1, true or yes).
     :return: The mounted Burr UI FastAPI app instance.
     """
-    ui_app = create_burr_ui_app(serve_static=serve_static)
+    ui_app = create_burr_ui_app(serve_static=serve_static, mount_demos=mount_demos)
     parent_app.mount(path, ui_app, name=name)
 
     # Starlette does not run the lifespan of a mounted app, so without this the backend
@@ -510,4 +554,8 @@ app = create_burr_ui_app()
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", 8000))  # Default to 8000 if no PORT environment variable is set
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    # Bind to localhost unless BURR_SERVER_HOST says otherwise. The server has no built-in
+    # authentication, so only expose it beyond the local machine (e.g. BURR_SERVER_HOST=0.0.0.0)
+    # behind an authenticating reverse proxy.
+    host = os.getenv("BURR_SERVER_HOST", "127.0.0.1")
+    uvicorn.run(app, host=host, port=port)
