@@ -5169,17 +5169,22 @@ async def test_astream_result_abandoned_by_cancelled_consumer_reports_its_own_se
     cannot be mistaken for (and tear down the tracer context of) the step that is running."""
     log = _EarlyStopLog()
     reported: list = []
+    ended: list = []
 
     class SequenceHook(PostRunStepHookAsync):
         async def post_run_step(self, *, sequence_id, exception, **future_kwargs):
             reported.append((sequence_id, type(exception) if exception is not None else None))
+
+    class EndHook(PostEndStreamHook):
+        def post_end_stream(self, *, sequence_id, **future_kwargs):
+            ended.append(sequence_id)
 
     act = _early_stop_action(log, is_async=True, delay=0.01)
     app = (
         ApplicationBuilder()
         .with_actions(act=act)
         .with_transitions(("act", "act"))
-        .with_hooks(SequenceHook())
+        .with_hooks(SequenceHook(), EndHook())
         .with_identifiers(app_id="cancelled-consumer")
         .with_entrypoint("act")
         .with_state(State())
@@ -5206,6 +5211,7 @@ async def test_astream_result_abandoned_by_cancelled_consumer_reports_its_own_se
     await asyncio.sleep(0.05)
 
     assert sorted(reported, key=lambda r: r[0]) == [(0, GeneratorExit), (1, None)]
+    assert sorted(ended) == [0, 1]
 
 
 def test_stream_result_closed_after_next_step_started_reports_its_own_sequence_id():
@@ -5213,10 +5219,15 @@ def test_stream_result_closed_after_next_step_started_reports_its_own_sequence_i
     next step) reports the stream's own step, and the persister stores it under that step."""
     log = _EarlyStopLog()
     reported: list = []
+    ended: list = []
 
     class SequenceHook(PostRunStepHook):
         def post_run_step(self, *, sequence_id, exception, **future_kwargs):
             reported.append((sequence_id, type(exception) if exception is not None else None))
+
+    class EndHook(PostEndStreamHook):
+        def post_end_stream(self, *, sequence_id, **future_kwargs):
+            ended.append(sequence_id)
 
     persister = _early_stop_persister()
     act = _early_stop_action(log, is_async=False)
@@ -5224,7 +5235,7 @@ def test_stream_result_closed_after_next_step_started_reports_its_own_sequence_i
         ApplicationBuilder()
         .with_actions(act=act)
         .with_transitions(("act", "act"))
-        .with_hooks(SequenceHook())
+        .with_hooks(SequenceHook(), EndHook())
         .with_identifiers(app_id="late-close")
         .with_entrypoint("act")
         .with_state(State())
@@ -5241,6 +5252,7 @@ def test_stream_result_closed_after_next_step_started_reports_its_own_sequence_i
     first.close()
 
     assert sorted(reported, key=lambda r: r[0]) == [(0, GeneratorExit), (1, None)]
+    assert sorted(ended) == [0, 1]
     rows = {
         r[0]: r[1]
         for r in persister.connection.execute(
