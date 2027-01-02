@@ -408,12 +408,15 @@ class GraphBuilder:
         :param transitions: Transitions to add
         :return: The application builder for future chaining.
         """
+        parsed_transitions = []
         for transition in transitions:
             from_, to_, *conditions = transition
-            if len(conditions) > 0:
-                condition = conditions[0]
-            else:
-                condition = default
+            if len(conditions) > 1:
+                raise ValueError(
+                    f"Transition `{from_}` -> `{to_}` accepts at most one condition. "
+                    "Use & or | to combine conditions."
+                )
+            condition = conditions[0] if conditions else default
             if not isinstance(from_, list):
                 from_ = [from_]
             for action in from_:
@@ -421,7 +424,8 @@ class GraphBuilder:
                     raise ValueError(f"Transition source must be a string, not {action}")
                 if not isinstance(to_, str):
                     raise ValueError(f"Transition target must be a string, not {to_}")
-                self.transitions.append((action, to_, condition))
+                parsed_transitions.append((action, to_, condition))
+        self.transitions.extend(parsed_transitions)
         return self
 
     def with_graph(self, graph: Graph) -> "GraphBuilder":
