@@ -119,6 +119,29 @@ base_counter_action = PassedInAction(
 )
 
 
+def test_graph_builder_rejects_separate_conditions_on_one_transition():
+    ready = Condition.when(ready=True)
+    has_items = Condition.when(has_items=True)
+    builder = GraphBuilder().with_actions(
+        start=Result("ready"), process=Result("ready"), finish=Result("ready")
+    )
+
+    with pytest.raises(ValueError, match="at most one condition"):
+        builder.with_transitions(("process", "finish"), ("start", "process", ready, has_items))
+
+    assert not builder.build().transitions
+
+    graph = builder.with_transitions(
+        ("start", "process", ready & has_items),
+        ("start", "finish"),
+        ("process", "finish"),
+    ).build()
+    without_items = State({"ready": True, "has_items": False})
+    with_items = State({"ready": True, "has_items": True})
+    assert graph.get_next_node("start", without_items, "start").name == "finish"
+    assert graph.get_next_node("start", with_items, "start").name == "process"
+
+
 def test_graph_builder_builds():
     graph = (
         GraphBuilder()
